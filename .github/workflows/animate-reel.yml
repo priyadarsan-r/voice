@@ -7,30 +7,31 @@ on:
       - master
   workflow_dispatch:
     inputs:
-      mode:
-        description: "Animation mode (keyframes = starter Dramatic Chipmunk pairs, video = restyle a URL)"
+      engine:
+        description: "auto (Gemini if key set, else OpenCV code animation), code, or gemini"
         required: true
         type: choice
-        default: keyframes
+        default: auto
         options:
-          - keyframes
-          - video
+          - auto
+          - code
+          - gemini
       style:
-        description: "Animation style preset"
+        description: "Animation style preset ('both' = anime + comic)"
         required: true
         type: choice
-        default: both
+        default: anime
         options:
-          - both
-          - 3d
           - anime
-          - claymation
           - comic
+          - 3d
+          - claymation
+          - both
       duration:
-        description: "Clip duration in seconds (3-10 for keyframes, 3-15 for video)"
+        description: "Target Reel duration in seconds (0 = auto keep 10-60s / trim >60s to 30s; or 10-60)"
         required: true
         type: string
-        default: "5"
+        default: "0"
       resolution:
         description: "Output video resolution"
         required: true
@@ -39,7 +40,6 @@ on:
         options:
           - 720p
           - 1080p
-          - 4k
       aspect_ratio:
         description: "Output aspect ratio (9:16 for Instagram Reels)"
         required: true
@@ -49,27 +49,32 @@ on:
           - "9:16"
           - "16:9"
       source_video_url:
-        description: "Source video URL (required only when mode=video)"
+        description: "Optional funny video URL (leave blank for Kazoo Kid 'Wait a minute, who are you?')"
         required: false
         type: string
         default: ""
       start_time:
-        description: "Start time offset for mode=video (seconds or MM:SS)"
+        description: "Start offset inside source video (seconds or MM:SS)"
         required: false
         type: string
         default: "0"
       keep_audio:
-        description: "Keep original audio when mode=video"
+        description: "Keep original funny audio synced to the animated Reel"
         required: false
         type: boolean
         default: true
+      caption:
+        description: "Top badge caption for code animation engine"
+        required: false
+        type: string
+        default: "WAIT A MINUTE, WHO ARE YOU?"
       custom_prompt:
-        description: "Optional custom prompt override"
+        description: "Optional custom prompt override for Gemini Omni engine"
         required: false
         type: string
         default: ""
       dry_run:
-        description: "Validate inputs only without rendering"
+        description: "Validate inputs only without downloading or rendering"
         required: false
         type: boolean
         default: false
@@ -84,17 +89,18 @@ concurrency:
 jobs:
   animate:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      INPUT_MODE: ${{ inputs.mode || 'keyframes' }}
-      INPUT_STYLE: ${{ inputs.style || 'both' }}
-      INPUT_DURATION: ${{ inputs.duration || '5' }}
+      INPUT_ENGINE: ${{ inputs.engine || 'auto' }}
+      INPUT_STYLE: ${{ inputs.style || 'anime' }}
+      INPUT_DURATION: ${{ inputs.duration || '0' }}
       INPUT_RESOLUTION: ${{ inputs.resolution || '720p' }}
       INPUT_ASPECT_RATIO: ${{ inputs.aspect_ratio || '9:16' }}
       INPUT_SOURCE_URL: ${{ inputs.source_video_url || '' }}
       INPUT_START_TIME: ${{ inputs.start_time || '0' }}
       INPUT_KEEP_AUDIO: ${{ inputs.keep_audio == false && 'false' || 'true' }}
+      INPUT_CAPTION: ${{ inputs.caption || 'WAIT A MINUTE, WHO ARE YOU?' }}
       INPUT_CUSTOM_PROMPT: ${{ inputs.custom_prompt || '' }}
       INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
 
@@ -123,27 +129,28 @@ jobs:
         run: |
           python3 -m py_compile scripts/animate_reel.py
           python3 scripts/animate_reel.py \
-            --mode "$INPUT_MODE" \
+            --engine "$INPUT_ENGINE" \
             --style "$INPUT_STYLE" \
             --duration "$INPUT_DURATION" \
             --resolution "$INPUT_RESOLUTION" \
             --aspect-ratio "$INPUT_ASPECT_RATIO" \
             --source-url "$INPUT_SOURCE_URL" \
             --start-time "$INPUT_START_TIME" \
+            --caption "$INPUT_CAPTION" \
             --custom-prompt "$INPUT_CUSTOM_PROMPT" \
             --dry-run
 
-      - name: Render animated Reel(s)
+      - name: Download and animate Reel (10-60s)
         if: env.INPUT_DRY_RUN != 'true'
-        id: render
         run: |
           ARGS=(
-            --mode "$INPUT_MODE"
+            --engine "$INPUT_ENGINE"
             --style "$INPUT_STYLE"
             --duration "$INPUT_DURATION"
             --resolution "$INPUT_RESOLUTION"
             --aspect-ratio "$INPUT_ASPECT_RATIO"
             --start-time "$INPUT_START_TIME"
+            --caption "$INPUT_CAPTION"
             --output-dir output
           )
 
@@ -161,43 +168,32 @@ jobs:
             ARGS+=(--custom-prompt "$INPUT_CUSTOM_PROMPT")
           fi
 
-          if [ -n "$GEMINI_API_KEY" ]; then
-            echo "engine=gemini-omni-1.2-flash" >> "$GITHUB_OUTPUT"
-            python3 scripts/animate_reel.py "${ARGS[@]}"
-          else
-            if [ "$INPUT_MODE" = "video" ]; then
-              echo "::error::GEMINI_API_KEY secret is required for mode=video. Add it under Settings -> Secrets and variables -> Actions."
-              exit 1
-            fi
-            echo "::warning::GEMINI_API_KEY secret not found. Rendering ffmpeg storyboard animatic preview(s) instead of Gemini Omni AI animation."
-            echo "engine=ffmpeg-animatic-preview" >> "$GITHUB_OUTPUT"
-            python3 scripts/animate_reel.py "${ARGS[@]}" --preview-animatic
-          fi
+          python3 scripts/animate_reel.py "${ARGS[@]}"
 
       - name: Write workflow summary
         if: always()
         run: |
           {
-            echo "## Animated Viral Meme Reel Output"
+            echo "## Animated Funny Reel Output (10–60s)"
             echo ""
-            if [ -z "$GEMINI_API_KEY" ]; then
-              echo "> **Note:** \`GEMINI_API_KEY\` secret is not configured yet, so this run generated **storyboard animatic previews** with \`ffmpeg\` and synthesized dramatic sound. Add \`GEMINI_API_KEY\` under **Settings → Secrets and variables → Actions** and re-run for full AI animation with \`gemini-omni-1.2-flash\`."
-              echo ""
-            fi
             if [ -f output/manifest.json ]; then
-              echo "| Style | Mode | Engine | Aspect | Res | Duration | File | Size |"
-              echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
+              echo "| Style | Engine | Source | Source Dur | Output Dur | Res | Audio | File | Size |"
+              echo "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
               python3 - <<'PY'
           import json
           from pathlib import Path
           data = json.loads(Path("output/manifest.json").read_text(encoding="utf-8"))
           for item in data:
-              size_kb = f"{item['size_bytes'] / 1024:.1f} KB" if "size_bytes" in item else "-"
+              size_mb = f"{item['size_bytes'] / (1024 * 1024):.2f} MB" if "size_bytes" in item else "-"
+              src_label = item.get("source_label") or item.get("source", "-")
+              src_dur = f"{item['source_duration']}s" if "source_duration" in item else item.get("duration_rule", "-")
+              out_dur = f"{item['output_duration']}s" if "output_duration" in item else "-"
+              audio = "yes" if item.get("has_audio") else "-"
               path = item.get("path", "-")
               print(
-                  f"| {item.get('label', item.get('style'))} | {item.get('mode')} | "
-                  f"`{item.get('engine')}` | {item.get('aspect_ratio')} | "
-                  f"{item.get('resolution')} | {item.get('duration')}s | `{path}` | {size_kb} |"
+                  f"| {item.get('label', item.get('style'))} | `{item.get('engine')}` | "
+                  f"{src_label} | {src_dur} | {out_dur} | {item.get('resolution')} | "
+                  f"{audio} | `{path}` | {size_mb} |"
               )
           PY
             fi

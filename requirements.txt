@@ -1,2 +1,4 @@
 google-genai>=2.30.1
 yt-dlp>=2025.1.1
+opencv-python-headless>=4.10.0
+numpy>=1.26.0

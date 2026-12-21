@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """
-Animate famous funny internet clips into vertical 9:16 Instagram Reels.
+Download a famous funny short video (10-60 seconds) and convert it into a
+vertical 9:16 animated Instagram Reel.
 
-Supports two engines:
-1. AI Animation (default when GEMINI_API_KEY is set):
-   Uses Gemini Omni 1.2 Flash (gemini-omni-1.2-flash) via google-genai SDK.
-   - mode='keyframes': animates the committed Dramatic Chipmunk keyframes (3D, anime, or both)
-   - mode='video': downloads/reads a short clip, trims to <=15s with ffmpeg, and restyles it
-2. Storyboard Animatic Preview (--preview-animatic):
-   Uses ffmpeg + a synthesized dramatic chord so the GitHub Actions pipeline can
-   still output a playable 9:16 MP4 preview before GEMINI_API_KEY is configured.
+Engines:
+- code (zero API key required):
+    Real frame-by-frame Python/OpenCV/NumPy cartoon animation pipeline.
+    Transforms every frame with edge-preserving cel shading, color quantization,
+    adaptive ink outlines, saturation pop, vertical 9:16 blurred-canvas framing,
+    and subtle punchline zoom synced to audio peaks while keeping original audio.
+- gemini (when GEMINI_API_KEY is set):
+    Uses Gemini Omni 1.2 Flash (gemini-omni-1.2-flash) via google-genai SDK.
+    Automatically splits 16-60s videos into <=15s chunks, animates each chunk,
+    and stitches them seamlessly back into a single 10-60s MP4 Reel.
+- auto (default):
+    Uses 'gemini' if GEMINI_API_KEY is set, otherwise 'code'.
 """
 
 from __future__ import annotations
@@ -21,95 +26,149 @@ import mimetypes
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 import wave
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ASSETS_DIR = REPO_ROOT / "assets"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "output"
 DEFAULT_MODEL = "gemini-omni-1.2-flash"
 
-STYLE_PRESETS: dict[str, dict[str, Any]] = {
-    "3d": {
-        "label": "3D Animated Film",
-        "start_frame": ASSETS_DIR / "chipmunk_3d_start.jpg",
-        "end_frame": ASSETS_DIR / "chipmunk_3d_end.jpg",
-        "keyframe_prompt": (
-            "A hilarious 5-second vertical 3D Pixar-style animated comedy clip recreating the "
-            "classic Dramatic Chipmunk meme. Use the first image as the starting frame and the "
-            "second image as the final frame. For the first 2 seconds, the chubby prairie dog "
-            "sits calmly in profile inside the retro glass TV studio enclosure, blinking once. "
-            "At 2 seconds, it whips its head sharply toward the camera as the camera crashes "
-            "into an extreme dramatic zoom-in with wide-eyed deadpan shock and flying fur tufts, "
-            "holding the stare with subtle trembling. Sound design: quiet studio hum followed by "
-            "an explosive, iconic dramatic orchestral brass and timpani 'dun-dun-DUUUN' sting. "
-            "Single unbroken shot, no text, no watermarks, no dialogue."
-        ),
-        "video_prompt": (
-            "Transform this video into a polished 3D Pixar-style animated comedy film with "
-            "expressive cartoon faces, fluffy detailed fur/hair, and cinematic lighting. "
-            "Keep the exact comedic timing, camera movement, and action the same."
-        ),
+MIN_REEL_SECONDS = 10
+MAX_REEL_SECONDS = 60
+OMNI_MAX_CHUNK_SECONDS = 15
+DEFAULT_LONG_CLIP_TRIM_SECONDS = 30
+DURATION_TOLERANCE_SECONDS = 0.5
+
+DEFAULT_CLIP_NAME = "wait_a_minute_who_are_you"
+DEFAULT_SOURCE_CANDIDATES: list[dict[str, str]] = [
+    {
+        "label": "Kazoo Kid - Wait a Minute (30s YouTube clip)",
+        "url": "https://www.youtube.com/watch?v=ChpmKkWBb4w",
+        "start_time": "0",
     },
+    {
+        "label": "Wait A Minute, Who Are You Meme (YouTube)",
+        "url": "https://www.youtube.com/watch?v=cw9FIeHbdB8",
+        "start_time": "0",
+    },
+    {
+        "label": "MEME WAIT A MINUTE, WHO ARE YOU ORIGINAL (YouTube)",
+        "url": "https://www.youtube.com/watch?v=KVscKE1nfAI",
+        "start_time": "0",
+    },
+    {
+        "label": "You On Kazoo (Internet Archive mirror)",
+        "url": "https://archive.org/details/youtube-B1tL6rFsyAQ",
+        "start_time": "0",
+    },
+]
+
+STYLE_PRESETS: dict[str, dict[str, Any]] = {
     "anime": {
-        "label": "Dramatic Shonen Anime",
-        "start_frame": ASSETS_DIR / "chipmunk_anime_start.jpg",
-        "end_frame": ASSETS_DIR / "chipmunk_anime_end.jpg",
-        "keyframe_prompt": (
-            "A hilarious 5-second vertical Japanese shonen anime comedy clip recreating the "
-            "classic Dramatic Chipmunk meme. Use the first image as the starting frame and the "
-            "second image as the final frame. For the first 2 seconds, the cel-shaded prairie "
-            "dog sits innocently in profile in the quiet TV studio enclosure. At 2 seconds, it "
-            "snaps its head violently toward the viewer with anime impact frames, flashing "
-            "crimson-and-purple lightning, bold black speed lines, darkened forehead shading, "
-            "and quivering sweat drops. Sound design: brief quiet silence followed by an "
-            "over-the-top dramatic anime orchestral 'dun-dun-DUUUN' chord and thunder crack. "
-            "Single unbroken shot, no text, no Japanese characters, no watermarks, no dialogue."
+        "label": "Cel-Shaded Anime",
+        "gemini_prompt": (
+            "Transform this video into vibrant, expressive Japanese comedy anime with clean "
+            "line art, cel-shading, bold reaction expressions, and crisp lighting. "
+            "Keep the exact comedic timing, framing, lip movements, and original audio the same."
         ),
-        "video_prompt": (
-            "Transform this video into a vibrant, expressive Japanese comedy anime with bold "
-            "line art, cel-shading, exaggerated reaction expressions, and dramatic speed lines "
-            "on punchlines. Keep the exact comedic timing, camera movement, and action the same."
+        "code": {
+            "bilateral_passes": 3,
+            "bilateral_d": 7,
+            "bilateral_sigma": 75,
+            "color_levels": 7,
+            "edge_block": 9,
+            "edge_c": 4,
+            "edge_thick": 1,
+            "saturation": 1.38,
+            "contrast": 1.10,
+            "brightness": 8,
+            "fps": 24,
+            "comic_border": False,
+            "warm_tint": False,
+            "grain": 0.0,
+            "jitter": 0,
+        },
+    },
+    "comic": {
+        "label": "Bold Comic Book",
+        "gemini_prompt": (
+            "Transform this video into bold retro halftone comic-book animation with thick black "
+            "ink outlines, vibrant pop-art colors, and expressive cartoon shading. "
+            "Keep the exact comedic timing, lip movements, and original audio the same."
         ),
+        "code": {
+            "bilateral_passes": 3,
+            "bilateral_d": 9,
+            "bilateral_sigma": 90,
+            "color_levels": 5,
+            "edge_block": 11,
+            "edge_c": 3,
+            "edge_thick": 2,
+            "saturation": 1.55,
+            "contrast": 1.18,
+            "brightness": 6,
+            "fps": 18,
+            "comic_border": True,
+            "warm_tint": False,
+            "grain": 4.0,
+            "jitter": 0,
+        },
+    },
+    "3d": {
+        "label": "Soft 3D Cartoon",
+        "gemini_prompt": (
+            "Transform this video into a polished 3D animated comedy movie with expressive "
+            "stylized cartoon characters, smooth shading, and cinematic lighting. "
+            "Keep the exact comedic timing, lip movements, and original audio the same."
+        ),
+        "code": {
+            "bilateral_passes": 4,
+            "bilateral_d": 9,
+            "bilateral_sigma": 85,
+            "color_levels": 12,
+            "edge_block": 9,
+            "edge_c": 7,
+            "edge_thick": 0,
+            "saturation": 1.25,
+            "contrast": 1.08,
+            "brightness": 10,
+            "fps": 24,
+            "comic_border": False,
+            "warm_tint": True,
+            "grain": 0.0,
+            "jitter": 0,
+        },
     },
     "claymation": {
         "label": "Stop-Motion Claymation",
-        "start_frame": ASSETS_DIR / "chipmunk_3d_start.jpg",
-        "end_frame": ASSETS_DIR / "chipmunk_3d_end.jpg",
-        "keyframe_prompt": (
-            "Transform this 5-second Dramatic Chipmunk sequence into charming stop-motion "
-            "claymation animation with subtle fingerprint textures and miniature studio lighting. "
-            "Use the first image as the starting frame and the second image as the final frame. "
-            "Quiet pause for 2 seconds, then a snappy whip-turn zoom-in with a booming orchestral "
-            "'dun-dun-DUUUN' sting. Single unbroken shot, no text, no watermarks."
+        "gemini_prompt": (
+            "Transform this video into tactile stop-motion claymation with handmade clay "
+            "textures, miniature set lighting, and charming 12fps motion. "
+            "Keep the exact comedic timing, lip movements, and original audio the same."
         ),
-        "video_prompt": (
-            "Transform this video into tactile stop-motion claymation with visible handmade clay "
-            "textures, miniature set lighting, and charming 12fps motion feel. Keep the exact "
-            "comedic timing and action the same."
-        ),
-    },
-    "comic": {
-        "label": "Retro Comic Book",
-        "start_frame": ASSETS_DIR / "chipmunk_anime_start.jpg",
-        "end_frame": ASSETS_DIR / "chipmunk_anime_end.jpg",
-        "keyframe_prompt": (
-            "Animate this 5-second Dramatic Chipmunk meme in a bold retro halftone comic-book "
-            "style with thick ink outlines, vibrant pop-art colors, and dramatic zoom lines. "
-            "Use the first image as the starting frame and the second image as the final frame. "
-            "Quiet 2-second hold followed by a snappy whip-turn zoom with a booming orchestral "
-            "'dun-dun-DUUUN' sting. No text, no speech bubbles, no watermarks."
-        ),
-        "video_prompt": (
-            "Transform this video into a bold retro halftone comic-book animation with thick ink "
-            "outlines and vibrant pop-art colors. Keep the exact comedic timing and action the same."
-        ),
+        "code": {
+            "bilateral_passes": 3,
+            "bilateral_d": 9,
+            "bilateral_sigma": 95,
+            "color_levels": 6,
+            "edge_block": 11,
+            "edge_c": 5,
+            "edge_thick": 1,
+            "saturation": 1.22,
+            "contrast": 1.12,
+            "brightness": 5,
+            "fps": 12,
+            "comic_border": False,
+            "warm_tint": True,
+            "grain": 6.0,
+            "jitter": 2,
+        },
     },
 }
 
@@ -166,6 +225,7 @@ def detect_mime_type(file_path: Path) -> str:
         ".png": "image/png",
         ".webp": "image/webp",
         ".mp4": "video/mp4",
+        ".webm": "video/webm",
     }
     if ext in mapping:
         return mapping[ext]
@@ -175,7 +235,7 @@ def detect_mime_type(file_path: Path) -> str:
 
 def selected_styles(style_arg: str) -> list[str]:
     if style_arg == "both":
-        return ["3d", "anime"]
+        return ["anime", "comic"]
     if style_arg not in STYLE_PRESETS:
         raise ValueError(f"Unknown style '{style_arg}'. Choose from: {', '.join(STYLE_PRESETS)}, both")
     return [style_arg]
@@ -195,187 +255,553 @@ def parse_start_seconds(value: str) -> float:
     return max(0.0, float(raw))
 
 
-def download_source_video(url: str, dest_dir: Path) -> Path:
+def probe_video_info(video_path: Path) -> dict[str, Any]:
+    ffprobe = require_binary("ffprobe")
+    cmd = [
+        ffprobe, "-v", "error",
+        "-print_format", "json",
+        "-show_format",
+        "-show_streams",
+        str(video_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed on {video_path}: {sanitize_error(proc.stderr)}")
+    data = json.loads(proc.stdout)
+    fmt = data.get("format", {})
+    streams = data.get("streams", [])
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    duration = float(fmt.get("duration") or v_stream.get("duration") or 0.0)
+    return {
+        "duration": duration,
+        "width": int(v_stream.get("width") or 0),
+        "height": int(v_stream.get("height") or 0),
+        "has_audio": has_audio,
+    }
+
+
+def validate_reel_duration(duration: float, label: str) -> None:
+    if duration < MIN_REEL_SECONDS - DURATION_TOLERANCE_SECONDS:
+        raise ValueError(
+            f"{label} duration ({duration:.2f}s) is shorter than the minimum {MIN_REEL_SECONDS}s Reel requirement."
+        )
+    if duration > MAX_REEL_SECONDS + DURATION_TOLERANCE_SECONDS:
+        raise ValueError(
+            f"{label} duration ({duration:.2f}s) exceeds the maximum {MAX_REEL_SECONDS}s Reel requirement."
+        )
+
+
+def download_from_archive_org(item_url: str, dest_dir: Path) -> Path:
+    """Fallback direct download from Internet Archive metadata API."""
+    match = re.search(r"archive\.org/details/([^/?#]+)", item_url)
+    if not match:
+        raise RuntimeError(f"Not an archive.org/details/ URL: {item_url}")
+    identifier = match.group(1)
+    meta_url = f"https://archive.org/metadata/{urllib.parse.quote(identifier)}"
+    req = urllib.request.Request(meta_url, headers={"User-Agent": "animated-reels-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        meta = json.loads(resp.read().decode("utf-8"))
+
+    files = meta.get("files", [])
+    preferred = [
+        f for f in files
+        if str(f.get("name", "")).lower().endswith((".mp4", ".webm", ".mkv"))
+    ]
+    # Prefer mp4, then webm, then mkv; pick smallest playable non-sample video if multiple
+    preferred.sort(
+        key=lambda f: (
+            0 if f["name"].lower().endswith(".mp4") else (1 if f["name"].lower().endswith(".webm") else 2),
+            int(f.get("size") or 999_999_999),
+        )
+    )
+    if not preferred:
+        raise RuntimeError(f"No downloadable video file found in Archive.org item '{identifier}'.")
+
+    chosen = preferred[0]["name"]
+    dl_url = f"https://archive.org/download/{urllib.parse.quote(identifier)}/{urllib.parse.quote(chosen)}"
+    out_path = dest_dir / f"source_archive{Path(chosen).suffix.lower()}"
+    print(f"Downloading Archive.org file directly: {dl_url}")
+    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "animated-reels-bot/1.0"})
+    with urllib.request.urlopen(dl_req, timeout=180) as resp, open(out_path, "wb") as out_f:
+        shutil.copyfileobj(resp, out_f)
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError("Archive.org download produced an empty file.")
+    return out_path
+
+
+def download_via_ytdlp(url: str, dest_dir: Path) -> Path:
     yt_dlp = require_binary("yt-dlp")
     dest_dir.mkdir(parents=True, exist_ok=True)
+    # Remove any prior partial downloads
+    for old in dest_dir.glob("source_raw.*"):
+        old.unlink(missing_ok=True)
+
     out_template = str(dest_dir / "source_raw.%(ext)s")
     cmd = [
         yt_dlp,
         "--no-playlist",
+        "--no-warnings",
         "--merge-output-format", "mp4",
-        "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
+        "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
         "-o", out_template,
         url,
     ]
-    print(f"Downloading source clip via yt-dlp: {strip_query_params(url)}")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    print(f"Trying yt-dlp: {strip_query_params(url)}")
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
     if proc.returncode != 0:
         raise RuntimeError(f"yt-dlp failed: {sanitize_error(proc.stderr or proc.stdout)}")
     candidates = sorted(dest_dir.glob("source_raw.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    candidates = [c for c in candidates if not c.name.endswith(".part")]
     if not candidates:
-        raise RuntimeError("yt-dlp succeeded but no downloaded video file was found.")
+        raise RuntimeError("yt-dlp finished without writing a video file.")
     return candidates[0]
 
 
-def prep_source_video(
+def fetch_source_video(
+    source_url: str,
+    source_file: str,
+    dest_dir: Path,
+    default_start_time: str,
+) -> tuple[Path, dict[str, str]]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    if source_file:
+        path = Path(source_file)
+        if not path.is_file():
+            raise FileNotFoundError(f"Source file not found: {source_file}")
+        return path, {"label": path.name, "url": str(path), "start_time": default_start_time}
+
+    candidates = (
+        [{"label": "Custom URL", "url": source_url, "start_time": default_start_time}]
+        if source_url.strip()
+        else DEFAULT_SOURCE_CANDIDATES
+    )
+
+    errors: list[str] = []
+    for candidate in candidates:
+        url = candidate["url"]
+        try:
+            if "archive.org/details/" in url:
+                try:
+                    raw = download_via_ytdlp(url, dest_dir)
+                except Exception:
+                    raw = download_from_archive_org(url, dest_dir)
+            else:
+                raw = download_via_ytdlp(url, dest_dir)
+            return raw, {
+                "label": candidate["label"],
+                "url": url,
+                "start_time": default_start_time if source_url.strip() else candidate["start_time"],
+            }
+        except Exception as exc:
+            msg = f"{candidate['label']} -> {sanitize_error(exc)}"
+            print(f"Source attempt failed: {msg}", file=sys.stderr)
+            errors.append(msg)
+
+    raise RuntimeError(
+        "Failed to download source video from all candidates: " + " | ".join(errors)
+    )
+
+
+def prepare_source_clip(
     input_video: Path,
     output_video: Path,
     start_time: str,
-    duration: int,
-    aspect_ratio: str,
+    requested_duration: int,
     keep_audio: bool,
-) -> Path:
+) -> tuple[Path, dict[str, Any]]:
+    """Trim and normalize source clip, strictly enforcing the 10-60s Reel range."""
     ffmpeg = require_binary("ffmpeg")
-    output_video.parent.mkdir(parents=True, exist_ok=True)
-    start_sec = parse_start_seconds(start_time)
+    info = probe_video_info(input_video)
+    src_dur = info["duration"]
+    print(f"Downloaded source video: {info['width']}x{info['height']}, {src_dur:.2f}s, audio={info['has_audio']}")
 
-    # Scale to fit within 720p (ideal for Gemini Omni 1.2 Flash edits) without stretching
-    max_w, max_h = (720, 1280) if aspect_ratio == "9:16" else (1280, 720)
-    vf = (
-        f"scale='min({max_w},iw)':'min({max_h},ih)':force_original_aspect_ratio=decrease,"
-        "pad=ceil(iw/2)*2:ceil(ih/2)*2"
-    )
+    if src_dur < MIN_REEL_SECONDS - DURATION_TOLERANCE_SECONDS:
+        raise ValueError(
+            f"Original video is only {src_dur:.2f}s — must be at least {MIN_REEL_SECONDS}s."
+        )
+
+    start_sec = parse_start_seconds(start_time)
+    if start_sec >= src_dur - MIN_REEL_SECONDS:
+        print(
+            f"Requested start_time ({start_sec:.1f}s) leaves <{MIN_REEL_SECONDS}s; resetting start_time=0s."
+        )
+        start_sec = 0.0
+
+    available = max(0.0, src_dur - start_sec)
+    if requested_duration <= 0:
+        # Auto mode: keep full clip if already 10-60s, otherwise trim to 30s default
+        target_dur = available if available <= MAX_REEL_SECONDS else float(DEFAULT_LONG_CLIP_TRIM_SECONDS)
+    else:
+        target_dur = min(float(requested_duration), available)
+
+    target_dur = max(float(MIN_REEL_SECONDS), min(float(MAX_REEL_SECONDS), target_dur))
+    if target_dur > available + DURATION_TOLERANCE_SECONDS:
+        target_dur = available
+    validate_reel_duration(target_dur, "Prepared source clip")
+
+    output_video.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg, "-y",
         "-ss", f"{start_sec:.3f}",
         "-i", str(input_video),
-        "-t", str(duration),
-        "-vf", vf,
+        "-t", f"{target_dur:.3f}",
+        "-vf", "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
         "-r", "24",
         "-c:v", "libx264",
         "-preset", "fast",
-        "-crf", "22",
+        "-crf", "21",
         "-pix_fmt", "yuv420p",
     ]
-    if keep_audio:
+    if keep_audio and info["has_audio"]:
         cmd.extend(["-c:a", "aac", "-b:a", "128k"])
     else:
         cmd.append("-an")
     cmd.extend(["-movflags", "+faststart", str(output_video)])
 
-    print(f"Preparing clip: start={start_sec:.1f}s duration={duration}s keep_audio={keep_audio}")
+    print(f"Trimming source clip: start={start_sec:.2f}s duration={target_dur:.2f}s keep_audio={keep_audio}")
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg prep failed: {sanitize_error(proc.stderr)}")
-    return output_video
+        raise RuntimeError(f"ffmpeg trim failed: {sanitize_error(proc.stderr)}")
+
+    trimmed_info = probe_video_info(output_video)
+    validate_reel_duration(trimmed_info["duration"], "Trimmed source clip")
+    return output_video, trimmed_info
 
 
-def synthesize_dramatic_sting(wav_path: Path, total_duration: float = 5.0, sample_rate: int = 44100) -> Path:
-    """Generate a dramatic 'Dun-dun-DUUUN!' chord cue using pure stdlib Python."""
-    wav_path.parent.mkdir(parents=True, exist_ok=True)
-    n_samples = int(total_duration * sample_rate)
+def compute_audio_envelope(video_path: Path, fps: float, total_frames: int, work_dir: Path) -> list[float]:
+    """Compute a normalized per-frame audio energy curve (0..1) for punchline zoom accents."""
+    import numpy as np
 
-    # Three dramatic hits aligned to the prairie dog whip-turn at t=2.0s
-    hits = [
-        (1.85, 0.22, [73.42, 146.83, 174.61], 0.42),        # D minor punch 1
-        (2.12, 0.22, [77.78, 155.56, 185.00], 0.46),        # Eb punch 2
-        (2.40, 2.35, [55.00, 110.00, 138.59, 164.81, 220.0], 0.70),  # Giant dramatic brass chord
-    ]
-
-    with wave.open(str(wav_path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-
-        frames = bytearray()
-        for i in range(n_samples):
-            t = i / sample_rate
-            sample = 0.0
-
-            # Subtle studio ambience before the turn
-            if t < 1.85:
-                sample += 0.015 * math.sin(2.0 * math.pi * 60.0 * t)
-
-            for start, length, freqs, gain in hits:
-                dt = t - start
-                if 0.0 <= dt <= length:
-                    attack = min(1.0, dt / 0.018)
-                    decay = math.exp(-dt * (2.6 if length < 1.0 else 0.95))
-                    env = attack * decay
-                    chord = 0.0
-                    for f in freqs:
-                        # Rich brass-like harmonic blend
-                        chord += (
-                            0.55 * math.sin(2.0 * math.pi * f * dt)
-                            + 0.25 * math.sin(2.0 * math.pi * f * 2.0 * dt)
-                            + 0.14 * math.sin(2.0 * math.pi * f * 3.0 * dt)
-                            + 0.06 * math.sin(2.0 * math.pi * f * 4.0 * dt)
-                        )
-                    sample += gain * env * (chord / len(freqs))
-
-            # Gentle soft clip
-            sample = math.tanh(sample * 1.4)
-            frames.extend(struct.pack("<h", int(max(-1.0, min(1.0, sample)) * 32767)))
-
-        wf.writeframes(frames)
-    return wav_path
-
-
-def render_animatic_preview(
-    start_frame: Path,
-    end_frame: Path,
-    output_mp4: Path,
-    duration: int,
-    aspect_ratio: str,
-    resolution: str,
-) -> Path:
-    """Create a clearly labeled 9:16 storyboard animatic preview using ffmpeg."""
     ffmpeg = require_binary("ffmpeg")
-    output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    width, height = RESOLUTION_DIMS.get(resolution, RESOLUTION_DIMS["720p"]).get(aspect_ratio, (720, 1280))
-    fps = 24
-    cut_sec = min(2.0, duration * 0.4)
-    part1_dur = cut_sec
-    part2_dur = max(1.0, duration - cut_sec)
-    part1_frames = max(1, int(round(part1_dur * fps)))
-    part2_frames = max(1, int(round(part2_dur * fps)))
-
-    work_dir = output_mp4.parent / f"temp_{output_mp4.stem}"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    wav_path = synthesize_dramatic_sting(work_dir / "sting.wav", total_duration=float(duration))
+    wav_path = work_dir / "audio_env.wav"
+    cmd = [
+        ffmpeg, "-y", "-i", str(video_path),
+        "-vn", "-ac", "1", "-ar", "8000",
+        str(wav_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not wav_path.exists():
+        return [0.0] * max(1, total_frames)
 
     try:
-        # Part 1: calm hold with tiny slow creep-in
-        # Part 2: snappy dramatic zoom-in with slight comic micro-shake
-        filter_complex = (
-            f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},setsar=1,"
-            f"zoompan=z='min(1.0+0.0018*on,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={part1_frames}:s={width}x{height}:fps={fps},trim=duration={part1_dur:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v0];"
-            f"[1:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},setsar=1,"
-            f"zoompan=z='min(1.04+0.008*on,1.28)':"
-            f"x='iw/2-(iw/zoom/2)+if(lt(on,14),sin(on*2.8)*12,0)':"
-            f"y='ih/2-(ih/zoom/2)+if(lt(on,14),cos(on*3.4)*8,0)':"
-            f"d={part2_frames}:s={width}x{height}:fps={fps},trim=duration={part2_dur:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v1];"
-            f"[v0][v1]xfade=transition=fadefast:duration=0.14:offset={max(0.0, part1_dur - 0.14):.3f},"
-            f"format=yuv420p[v]"
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if samples.size == 0:
+            return [0.0] * max(1, total_frames)
+
+        win = max(1, int(sr / max(1.0, fps)))
+        env = []
+        for idx in range(max(1, total_frames)):
+            s0 = idx * win
+            s1 = min(samples.size, s0 + win)
+            if s0 >= samples.size:
+                env.append(0.0)
+            else:
+                rms = float(np.sqrt(np.mean(samples[s0:s1] ** 2)))
+                env.append(rms)
+        peak = max(env) or 1.0
+        # Smooth and keep only strong punchline peaks
+        norm = [min(1.0, v / peak) for v in env]
+        smoothed: list[float] = []
+        prev = 0.0
+        for v in norm:
+            cur = 0.65 * prev + 0.35 * v
+            smoothed.append(cur)
+            prev = cur
+        return smoothed
+    finally:
+        wav_path.unlink(missing_ok=True)
+
+
+def stylize_frame(frame_bgr: Any, cfg: dict[str, Any], rng: Any) -> Any:
+    """Apply real frame-by-frame cartoon / anime cel-shading in OpenCV + NumPy."""
+    import cv2
+    import numpy as np
+
+    h, w = frame_bgr.shape[:2]
+    work = frame_bgr
+
+    # 1. Edge-preserving smoothing (multiple light bilateral passes look like cel paint)
+    for _ in range(cfg["bilateral_passes"]):
+        work = cv2.bilateralFilter(
+            work,
+            d=cfg["bilateral_d"],
+            sigmaColor=cfg["bilateral_sigma"],
+            sigmaSpace=cfg["bilateral_sigma"],
         )
 
-        cmd = [
-            ffmpeg, "-y",
-            "-i", str(start_frame),
-            "-i", str(end_frame),
-            "-i", str(wav_path),
-            "-filter_complex", filter_complex,
-            "-map", "[v]",
-            "-map", "2:a",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "20",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-shortest",
-            "-movflags", "+faststart",
-            str(output_mp4),
+    # 2. Posterize / quantize colors into flat cartoon bands
+    levels = int(cfg["color_levels"])
+    step = max(1.0, 256.0 / levels)
+    quant = (np.floor(work.astype(np.float32) / step) * step + step * 0.5).clip(0, 255).astype(np.uint8)
+
+    # 3. Blend slightly with smoothed image for pleasing gradients on faces (less harsh banding)
+    painted = cv2.addWeighted(quant, 0.72, work, 0.28, 0)
+
+    # 4. Saturation, contrast, and brightness pop in HSV / linear space
+    hsv = cv2.cvtColor(painted, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * cfg["saturation"], 0, 255)
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * cfg["contrast"] + cfg["brightness"], 0, 255)
+    if cfg.get("warm_tint"):
+        # Gentle golden-hour warmth
+        hsv[:, :, 0] = np.where(hsv[:, :, 0] > 10, hsv[:, :, 0] - 2, hsv[:, :, 0])
+    colored = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+
+    # 5. Ink-line contour extraction
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    gray_blur = cv2.medianBlur(gray, 5)
+    edges = cv2.adaptiveThreshold(
+        gray_blur,
+        255,
+        cv2.ADAPTIVE_THRESH_MEAN_C,
+        cv2.THRESH_BINARY,
+        cfg["edge_block"],
+        cfg["edge_c"],
+    )
+    if cfg["edge_thick"] > 1:
+        kernel = np.ones((2, 2), np.uint8)
+        edges = cv2.erode(edges, kernel, iterations=cfg["edge_thick"] - 1)
+    elif cfg["edge_thick"] == 0:
+        # Soft outline blend for 3D look
+        edge_mask = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR).astype(np.float32) / 255.0
+        colored = (colored.astype(np.float32) * (0.78 + 0.22 * edge_mask)).astype(np.uint8)
+        edges = None
+
+    if edges is not None:
+        # Composite crisp dark ink lines (charcoal-navy instead of harsh pure black)
+        ink_color = np.array([28, 22, 26], dtype=np.float32)
+        mask = (edges < 128).astype(np.float32)[:, :, None]
+        colored = (colored.astype(np.float32) * (1.0 - 0.85 * mask) + ink_color * (0.85 * mask)).astype(np.uint8)
+
+    # 6. Optional subtle paper/comic grain for claymation & comic styles
+    grain = float(cfg.get("grain") or 0.0)
+    if grain > 0.0:
+        noise = rng.normal(0.0, grain, (h, w, 1)).astype(np.float32)
+        colored = np.clip(colored.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+
+    if cfg.get("comic_border"):
+        cv2.rectangle(colored, (4, 4), (w - 5, h - 5), (20, 20, 24), thickness=8)
+
+    return colored
+
+
+def compose_vertical_reel_frame(
+    fg_bgr: Any,
+    out_w: int,
+    out_h: int,
+    zoom: float,
+    jitter_x: int,
+    jitter_y: int,
+    label_text: str,
+) -> Any:
+    """Compose a vertical 9:16 Instagram Reel frame with blurred stylized backdrop."""
+    import cv2
+    import numpy as np
+
+    h, w = fg_bgr.shape[:2]
+
+    # Full-bleed blurred stylized backdrop (no ugly black bars)
+    bg_scale = max(out_w / w, out_h / h)
+    bg_w, bg_h = max(out_w, int(round(w * bg_scale))), max(out_h, int(round(h * bg_scale)))
+    bg = cv2.resize(fg_bgr, (bg_w, bg_h), interpolation=cv2.INTER_LINEAR)
+    x0 = (bg_w - out_w) // 2
+    y0 = (bg_h - out_h) // 2
+    canvas = bg[y0:y0 + out_h, x0:x0 + out_w]
+    canvas = cv2.GaussianBlur(canvas, (0, 0), sigmaX=24)
+    canvas = (canvas.astype(np.float32) * 0.50).astype(np.uint8)
+
+    # Crisp centered animated foreground with subtle reaction zoom on audio peaks
+    fit_scale = min(out_w / w, (out_h * 0.72) / h) * zoom
+    fg_w = max(2, int(round(w * fit_scale)))
+    fg_h = max(2, int(round(h * fit_scale)))
+    fg_resized = cv2.resize(fg_bgr, (fg_w, fg_h), interpolation=cv2.INTER_CUBIC)
+
+    # Subtle drop shadow frame border around the foreground panel
+    cx = (out_w - fg_w) // 2 + jitter_x
+    cy = (out_h - fg_h) // 2 + jitter_y
+
+    # Clip cleanly if zoom exceeds canvas width/height
+    src_x0 = max(0, -cx)
+    src_y0 = max(0, -cy)
+    dst_x0 = max(0, cx)
+    dst_y0 = max(0, cy)
+    copy_w = min(fg_w - src_x0, out_w - dst_x0)
+    copy_h = min(fg_h - src_y0, out_h - dst_y0)
+
+    if copy_w > 0 and copy_h > 0:
+        canvas[dst_y0:dst_y0 + copy_h, dst_x0:dst_x0 + copy_w] = fg_resized[
+            src_y0:src_y0 + copy_h, src_x0:src_x0 + copy_w
         ]
-        print(f"Rendering storyboard animatic preview -> {output_mp4}")
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg animatic failed: {sanitize_error(proc.stderr)}")
-        return output_mp4
+        # Crisp white comic-style thin border when panel fits inside canvas
+        if fg_w <= out_w and fg_h <= out_h:
+            cv2.rectangle(
+                canvas,
+                (dst_x0, dst_y0),
+                (dst_x0 + copy_w - 1, dst_y0 + copy_h - 1),
+                (245, 245, 245),
+                thickness=3,
+            )
+
+    # Small clean stylized corner badge at top safe zone for Instagram Reels
+    badge_y = int(out_h * 0.085)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = max(0.55, out_w / 950.0)
+    thickness = max(2, int(round(out_w / 360.0)))
+    (tw, th), _ = cv2.getTextSize(label_text, font, font_scale, thickness)
+    bx = (out_w - tw) // 2
+    pad_x, pad_y = 18, 10
+    cv2.rectangle(
+        canvas,
+        (bx - pad_x, badge_y - th - pad_y),
+        (bx + tw + pad_x, badge_y + pad_y),
+        (18, 18, 22),
+        thickness=-1,
+    )
+    cv2.rectangle(
+        canvas,
+        (bx - pad_x, badge_y - th - pad_y),
+        (bx + tw + pad_x, badge_y + pad_y),
+        (255, 214, 70),
+        thickness=2,
+    )
+    cv2.putText(canvas, label_text, (bx, badge_y), font, font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
+
+    return canvas
+
+
+def animate_video_in_code(
+    source_video: Path,
+    output_mp4: Path,
+    style: str,
+    aspect_ratio: str,
+    resolution: str,
+    keep_audio: bool,
+    caption_text: str,
+) -> Path:
+    """Animate every frame of source_video in code using OpenCV + NumPy + ffmpeg."""
+    import cv2
+    import numpy as np
+
+    cfg = STYLE_PRESETS[style]["code"]
+    out_w, out_h = RESOLUTION_DIMS.get(resolution, RESOLUTION_DIMS["720p"]).get(aspect_ratio, (720, 1280))
+    # Cap code engine at 1080p for reasonable CI runtime
+    if out_w > 1080 and aspect_ratio == "9:16":
+        out_w, out_h = 1080, 1920
+    elif out_w > 1920 and aspect_ratio == "16:9":
+        out_w, out_h = 1920, 1080
+
+    target_fps = int(cfg["fps"])
+    info = probe_video_info(source_video)
+    duration = info["duration"]
+    validate_reel_duration(duration, "Source video for code animation")
+
+    work_dir = output_mp4.parent / f"temp_code_{style}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    raw_mp4 = work_dir / "video_only.mp4"
+
+    cap = cv2.VideoCapture(str(source_video))
+    if not cap.isOpened():
+        raise RuntimeError(f"OpenCV could not open source video: {source_video}")
+
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    total_src_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or round(duration * src_fps))
+    audio_env = compute_audio_envelope(source_video, src_fps, total_src_frames, work_dir)
+    rng = np.random.default_rng(42)
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(raw_mp4), fourcc, float(target_fps), (out_w, out_h))
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError("OpenCV VideoWriter failed to initialize.")
+
+    print(
+        f"Code-animating '{style}' ({STYLE_PRESETS[style]['label']}): "
+        f"{duration:.2f}s -> {out_w}x{out_h} @ {target_fps}fps..."
+    )
+
+    label_text = caption_text.strip() or f"{STYLE_PRESETS[style]['label'].upper()} EDITION"
+    frame_step = max(1.0, src_fps / float(target_fps))
+    next_emit = 0.0
+    src_idx = 0
+    written = 0
+    last_styled = None
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if src_idx + 1e-6 >= next_emit:
+                # Resize source down slightly before bilateral passes for crisp, fast cel-shading
+                fh, fw = frame.shape[:2]
+                max_work = 560
+                if max(fw, fh) > max_work:
+                    s = max_work / float(max(fw, fh))
+                    frame_small = cv2.resize(frame, (int(round(fw * s)), int(round(fh * s))), interpolation=cv2.INTER_AREA)
+                else:
+                    frame_small = frame
+
+                styled = stylize_frame(frame_small, cfg, rng)
+                energy = audio_env[min(src_idx, len(audio_env) - 1)] if audio_env else 0.0
+                # Punch in slightly on energetic voice/punchline moments
+                zoom = 1.0 + max(0.0, energy - 0.55) * 0.22
+                jit = int(cfg.get("jitter") or 0)
+                jx = int(rng.integers(-jit, jit + 1)) if jit > 0 else 0
+                jy = int(rng.integers(-jit, jit + 1)) if jit > 0 else 0
+
+                if aspect_ratio == "9:16":
+                    reel_frame = compose_vertical_reel_frame(styled, out_w, out_h, zoom, jx, jy, label_text)
+                else:
+                    reel_frame = cv2.resize(styled, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+
+                writer.write(reel_frame)
+                last_styled = reel_frame
+                written += 1
+                next_emit += frame_step
+            src_idx += 1
+
+        # Pad slightly if rounding trimmed a frame shy of target duration
+        min_expected = int(math.floor(duration * target_fps))
+        while last_styled is not None and written < min_expected:
+            writer.write(last_styled)
+            written += 1
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        cap.release()
+        writer.release()
+
+    if written == 0:
+        raise RuntimeError("No frames were rendered during code animation.")
+
+    # Mux back into H.264 MP4 with original funny audio synced 1:1
+    ffmpeg = require_binary("ffmpeg")
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-i", str(raw_mp4)]
+    if keep_audio and info["has_audio"]:
+        cmd.extend(["-i", str(source_video), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"])
+    else:
+        cmd.extend(["-map", "0:v:0", "-an"])
+    cmd.extend([
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "22",
+        "-pix_fmt", "yuv420p",
+        "-shortest",
+        "-movflags", "+faststart",
+        str(output_mp4),
+    ])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg mux failed: {sanitize_error(proc.stderr)}")
+
+    shutil.rmtree(work_dir, ignore_errors=True)
+    out_info = probe_video_info(output_mp4)
+    validate_reel_duration(out_info["duration"], f"Animated output ({style})")
+    print(f"Saved code-animated Reel: {output_mp4} ({out_info['duration']:.2f}s, {output_mp4.stat().st_size} bytes)")
+    return output_mp4
 
 
 def upload_and_wait(client: Any, types_mod: Any, file_path: Path, max_timeout: int = 300) -> dict[str, str]:
@@ -392,10 +818,10 @@ def upload_and_wait(client: Any, types_mod: Any, file_path: Path, max_timeout: i
         state_obj = client.files.get(name=file_name)
         state = state_obj.state.name if hasattr(state_obj.state, "name") else str(state_obj.state)
         if state == "ACTIVE":
-            uri = strip_query_params(state_obj.uri)
-            returned_mime = getattr(state_obj, "mime_type", None) or mime_type
-            print(f"Ready: {file_name} ({state})")
-            return {"uri": uri, "mime_type": returned_mime}
+            return {
+                "uri": strip_query_params(state_obj.uri),
+                "mime_type": getattr(state_obj, "mime_type", None) or mime_type,
+            }
         if state == "FAILED":
             raise RuntimeError(f"File processing failed for {file_name}.")
         time.sleep(delay)
@@ -403,255 +829,265 @@ def upload_and_wait(client: Any, types_mod: Any, file_path: Path, max_timeout: i
     raise TimeoutError(f"Timed out waiting for {file_name} to become ACTIVE.")
 
 
-def render_with_gemini_omni(
-    prompt: str,
+def animate_video_with_gemini_omni(
+    source_video: Path,
     output_mp4: Path,
+    prompt: str,
     model: str,
     aspect_ratio: str,
-    duration: int,
     resolution: str,
+    keep_audio: bool,
     timeout: int = 600,
-    first_frame: Path | None = None,
-    last_frame: Path | None = None,
-    source_video: Path | None = None,
 ) -> Path:
+    """Animate 10-60s clips with Gemini Omni 1.2 Flash by chunking into <=15s edits."""
     from google import genai
     from google.genai import types
 
     if not get_api_key():
         raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
 
+    ffmpeg = require_binary("ffmpeg")
+    info = probe_video_info(source_video)
+    total_dur = info["duration"]
+    validate_reel_duration(total_dur, "Source video for Gemini Omni")
+
+    work_dir = output_mp4.parent / f"temp_gemini_{output_mp4.stem}"
+    work_dir.mkdir(parents=True, exist_ok=True)
     client = genai.Client(http_options=types.HttpOptions(timeout=timeout * 1000))
-    input_parts: list[dict[str, str]] = []
 
-    if first_frame:
-        uploaded = upload_and_wait(client, types, first_frame)
-        input_parts.append({"type": "image", **uploaded})
-    if last_frame:
-        uploaded = upload_and_wait(client, types, last_frame)
-        input_parts.append({"type": "image", **uploaded})
-    if source_video:
-        uploaded = upload_and_wait(client, types, source_video)
-        input_parts.append({"type": "video", **uploaded})
+    try:
+        chunks: list[tuple[float, float]] = []
+        cursor = 0.0
+        while cursor < total_dur - 0.15:
+            remaining = total_dur - cursor
+            seg = min(float(OMNI_MAX_CHUNK_SECONDS), remaining)
+            # Avoid tiny <3s tail chunk by folding it into the previous segment if possible
+            if seg < 3.0 and chunks:
+                prev_start, prev_dur = chunks[-1]
+                if prev_dur + seg <= float(OMNI_MAX_CHUNK_SECONDS):
+                    chunks[-1] = (prev_start, prev_dur + seg)
+                    break
+                # Otherwise split the last two evenly
+                half = (prev_dur + seg) / 2.0
+                chunks[-1] = (prev_start, half)
+                chunks.append((prev_start + half, half))
+                break
+            chunks.append((cursor, seg))
+            cursor += seg
 
-    input_parts.append({"type": "text", "text": prompt.strip()})
+        rendered_chunks: list[Path] = []
+        for idx, (c_start, c_dur) in enumerate(chunks, start=1):
+            chunk_in = work_dir / f"chunk_{idx:02d}_in.mp4"
+            chunk_out = work_dir / f"chunk_{idx:02d}_out.mp4"
+            split_cmd = [
+                ffmpeg, "-y",
+                "-ss", f"{c_start:.3f}",
+                "-i", str(source_video),
+                "-t", f"{c_dur:.3f}",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+            ]
+            if keep_audio and info["has_audio"]:
+                split_cmd.extend(["-c:a", "aac", "-b:a", "128k"])
+            else:
+                split_cmd.append("-an")
+            split_cmd.append(str(chunk_in))
+            subprocess.run(split_cmd, check=True, capture_output=True)
 
-    response_format = {
-        "type": "video",
-        "delivery": "uri",
-        "aspect_ratio": aspect_ratio,
-        "duration": f"{duration}s",
-        "resolution": resolution,
-    }
-
-    print(
-        f"Calling {model}: aspect_ratio={aspect_ratio} duration={duration}s resolution={resolution}..."
-    )
-    interaction = client.interactions.create(
-        model=model,
-        input=input_parts,
-        response_format=response_format,
-    )
-
-    output_video = getattr(interaction, "output_video", None)
-    if not output_video or not getattr(output_video, "uri", None):
-        extra = ""
-        if source_video:
-            extra = (
-                " Note: uploading source videos for edits is unavailable in the EEA, "
-                "Switzerland, UK, and some US states."
+            print(f"Gemini Omni chunk {idx}/{len(chunks)}: start={c_start:.2f}s dur={c_dur:.2f}s")
+            uploaded = upload_and_wait(client, types, chunk_in)
+            interaction = client.interactions.create(
+                model=model,
+                input=[
+                    {"type": "video", **uploaded},
+                    {"type": "text", "text": prompt.strip()},
+                ],
+                response_format={
+                    "type": "video",
+                    "delivery": "uri",
+                    "aspect_ratio": aspect_ratio,
+                    "duration": f"{max(3, min(15, int(round(c_dur))))}s",
+                    "resolution": resolution,
+                },
             )
-        raise RuntimeError(f"Gemini Omni returned no video output.{extra}")
-
-    video_uri = strip_query_params(output_video.uri)
-    print(f"Downloading generated video from {video_uri} -> {output_mp4}")
-    video_bytes = client.files.download(file=output_video.uri)
-    output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    output_mp4.write_bytes(video_bytes)
-    print(f"Saved AI-animated video: {output_mp4} ({len(video_bytes)} bytes)")
-    return output_mp4
-
-
-def validate_args(args: argparse.Namespace) -> None:
-    if args.mode == "keyframes":
-        if not (3 <= args.duration <= 10):
-            raise ValueError(f"Two-frame keyframe interpolation supports 3-10s (got {args.duration}s).")
-        for style in selected_styles(args.style):
-            preset = STYLE_PRESETS[style]
-            if not preset["start_frame"].is_file() or not preset["end_frame"].is_file():
-                raise FileNotFoundError(
-                    f"Missing keyframe asset(s) for style '{style}': "
-                    f"{preset['start_frame']} / {preset['end_frame']}"
+            out_vid = getattr(interaction, "output_video", None)
+            if not out_vid or not getattr(out_vid, "uri", None):
+                raise RuntimeError(
+                    "Gemini Omni returned no video output for chunk. "
+                    "Note: video-to-video editing is unavailable in EEA, Switzerland, UK, and some US states."
                 )
-    elif args.mode == "video":
-        if not (3 <= args.duration <= 15):
-            raise ValueError(f"Video editing supports 3-15s (got {args.duration}s).")
-        if not args.source_url and not args.source_file:
-            raise ValueError("In --mode video, provide either --source-url or --source-file.")
-        if args.source_file and not Path(args.source_file).is_file():
-            raise FileNotFoundError(f"Source file not found: {args.source_file}")
+            chunk_out.write_bytes(client.files.download(file=out_vid.uri))
+            rendered_chunks.append(chunk_out)
+
+        output_mp4.parent.mkdir(parents=True, exist_ok=True)
+        if len(rendered_chunks) == 1:
+            shutil.copy2(rendered_chunks[0], output_mp4)
+        else:
+            concat_txt = work_dir / "concat.txt"
+            concat_txt.write_text(
+                "\n".join(f"file '{c.resolve()}'" for c in rendered_chunks) + "\n",
+                encoding="utf-8",
+            )
+            concat_cmd = [
+                ffmpeg, "-y",
+                "-f", "concat", "-safe", "0",
+                "-i", str(concat_txt),
+                "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart",
+                str(output_mp4),
+            ]
+            proc = subprocess.run(concat_cmd, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"ffmpeg concat failed: {sanitize_error(proc.stderr)}")
+
+        out_info = probe_video_info(output_mp4)
+        validate_reel_duration(out_info["duration"], "Gemini Omni output")
+        return output_mp4
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Turn famous funny clips into animated 9:16 Instagram Reels."
+        description="Fetch a 10-60s funny viral video and animate it into a vertical 9:16 Instagram Reel."
     )
-    parser.add_argument("--mode", choices=["keyframes", "video"], default="keyframes")
-    parser.add_argument("--style", choices=["3d", "anime", "claymation", "comic", "both"], default="both")
+    parser.add_argument(
+        "--engine",
+        choices=["auto", "code", "gemini"],
+        default="auto",
+        help="Animation engine: 'code' (OpenCV cartoonizer), 'gemini' (Omni 1.2 Flash), or 'auto'.",
+    )
+    parser.add_argument(
+        "--style",
+        choices=["anime", "comic", "3d", "claymation", "both"],
+        default="anime",
+        help="Animation style preset ('both' renders anime + comic).",
+    )
     parser.add_argument("--aspect-ratio", choices=["9:16", "16:9"], default="9:16")
     parser.add_argument("--resolution", choices=["360p", "720p", "1080p", "4k"], default="720p")
-    parser.add_argument("--duration", type=int, default=5)
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=0,
+        help="Target Reel duration in seconds (0 = auto keep full 10-60s clip or trim >60s to 30s; otherwise 10-60).",
+    )
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--source-url", default="")
-    parser.add_argument("--source-file", default="")
-    parser.add_argument("--start-time", default="0")
+    parser.add_argument("--source-url", default="", help="Video URL (defaults to Kazoo Kid 'Wait a minute, who are you?').")
+    parser.add_argument("--source-file", default="", help="Optional local video file path.")
+    parser.add_argument("--start-time", default="0", help="Start timestamp (seconds or MM:SS).")
     parser.add_argument("--keep-audio", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--custom-prompt", default="")
+    parser.add_argument("--caption", default="WAIT A MINUTE, WHO ARE YOU?", help="Top Reel badge text for code engine.")
+    parser.add_argument("--custom-prompt", default="", help="Custom prompt override for Gemini Omni engine.")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--dry-run", action="store_true", help="Validate inputs and assets without calling APIs.")
-    parser.add_argument(
-        "--preview-animatic",
-        action="store_true",
-        help="Render an ffmpeg storyboard animatic preview (used when GEMINI_API_KEY is not set).",
-    )
+    parser.add_argument("--dry-run", action="store_true", help="Validate config without downloading or rendering.")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
-    try:
-        validate_args(args)
-    except Exception as exc:
-        print(f"Validation error: {sanitize_error(exc)}", file=sys.stderr)
+    if args.duration != 0 and not (MIN_REEL_SECONDS <= args.duration <= MAX_REEL_SECONDS):
+        print(
+            f"Validation error: --duration must be 0 (auto) or between {MIN_REEL_SECONDS} and {MAX_REEL_SECONDS} seconds.",
+            file=sys.stderr,
+        )
         return 2
 
+    styles = selected_styles(args.style)
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    styles = selected_styles(args.style)
     has_key = get_api_key() is not None
-    results: list[dict[str, Any]] = []
+    active_engine = args.engine
+    if active_engine == "auto":
+        active_engine = "gemini" if has_key else "code"
 
     if args.dry_run:
-        print("DRY RUN: configuration and assets are valid.")
+        source_desc = args.source_file or args.source_url or DEFAULT_SOURCE_CANDIDATES[0]["label"]
+        print(
+            f"DRY RUN OK: engine={active_engine} styles={styles} "
+            f"duration={'auto(10-60s)' if args.duration == 0 else f'{args.duration}s'} "
+            f"aspect={args.aspect_ratio} res={args.resolution} source='{source_desc}'"
+        )
+        manifest = [
+            {
+                "style": s,
+                "label": STYLE_PRESETS[s]["label"],
+                "engine": f"dry-run ({active_engine})",
+                "aspect_ratio": args.aspect_ratio,
+                "resolution": args.resolution,
+                "source": source_desc,
+                "duration_rule": f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s",
+            }
+            for s in styles
+        ]
+        (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return 0
+
+    work_dir = out_dir / "temp_download"
+    results: list[dict[str, Any]] = []
+    try:
+        raw_video, source_meta = fetch_source_video(
+            source_url=args.source_url,
+            source_file=args.source_file,
+            dest_dir=work_dir,
+            default_start_time=args.start_time,
+        )
+        trimmed_path = out_dir / f"{DEFAULT_CLIP_NAME}_original.mp4" if not args.source_url and not args.source_file else out_dir / "source_original.mp4"
+        prepped_video, prepped_info = prepare_source_clip(
+            input_video=raw_video,
+            output_video=trimmed_path,
+            start_time=source_meta["start_time"],
+            requested_duration=args.duration,
+            keep_audio=args.keep_audio,
+        )
+
+        clip_slug = DEFAULT_CLIP_NAME if not args.source_url and not args.source_file else "funny_reel"
         for style in styles:
             preset = STYLE_PRESETS[style]
-            prompt = args.custom_prompt.strip() or (
-                preset["keyframe_prompt"] if args.mode == "keyframes" else preset["video_prompt"]
-            )
+            out_mp4 = out_dir / f"{clip_slug}_{style}_animated.mp4"
+            if active_engine == "gemini":
+                prompt = args.custom_prompt.strip() or preset["gemini_prompt"]
+                animate_video_with_gemini_omni(
+                    source_video=prepped_video,
+                    output_mp4=out_mp4,
+                    prompt=prompt,
+                    model=args.model,
+                    aspect_ratio=args.aspect_ratio,
+                    resolution=args.resolution,
+                    keep_audio=args.keep_audio,
+                    timeout=args.timeout,
+                )
+                engine_label = args.model
+            else:
+                animate_video_in_code(
+                    source_video=prepped_video,
+                    output_mp4=out_mp4,
+                    style=style,
+                    aspect_ratio=args.aspect_ratio,
+                    resolution=args.resolution,
+                    keep_audio=args.keep_audio,
+                    caption_text=args.caption,
+                )
+                engine_label = "opencv-code-animation"
+
+            out_info = probe_video_info(out_mp4)
             results.append(
                 {
                     "style": style,
                     "label": preset["label"],
-                    "mode": args.mode,
-                    "engine": "dry-run",
-                    "duration": args.duration,
-                    "resolution": args.resolution,
+                    "engine": engine_label,
+                    "source_label": source_meta["label"],
+                    "source_url": source_meta["url"],
+                    "source_duration": round(prepped_info["duration"], 2),
+                    "output_duration": round(out_info["duration"], 2),
                     "aspect_ratio": args.aspect_ratio,
-                    "prompt": prompt,
+                    "resolution": f"{out_info['width']}x{out_info['height']}",
+                    "has_audio": out_info["has_audio"],
+                    "path": str(out_mp4.relative_to(REPO_ROOT)) if out_mp4.is_relative_to(REPO_ROOT) else str(out_mp4),
+                    "original_path": str(prepped_video.relative_to(REPO_ROOT)) if prepped_video.is_relative_to(REPO_ROOT) else str(prepped_video),
+                    "size_bytes": out_mp4.stat().st_size,
                 }
             )
-            print(f"  - [{style}] {preset['label']} ({args.duration}s {args.aspect_ratio} {args.resolution})")
-        (out_dir / "manifest.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-        return 0
-
-    try:
-        if args.mode == "keyframes":
-            for style in styles:
-                preset = STYLE_PRESETS[style]
-                prompt = args.custom_prompt.strip() or preset["keyframe_prompt"]
-                if has_key and not args.preview_animatic:
-                    target = out_dir / f"dramatic_chipmunk_{style}.mp4"
-                    render_with_gemini_omni(
-                        prompt=prompt,
-                        output_mp4=target,
-                        model=args.model,
-                        aspect_ratio=args.aspect_ratio,
-                        duration=args.duration,
-                        resolution=args.resolution,
-                        timeout=args.timeout,
-                        first_frame=preset["start_frame"],
-                        last_frame=preset["end_frame"],
-                    )
-                    engine = args.model
-                elif args.preview_animatic:
-                    target = out_dir / f"dramatic_chipmunk_{style}_animatic_preview.mp4"
-                    render_animatic_preview(
-                        start_frame=preset["start_frame"],
-                        end_frame=preset["end_frame"],
-                        output_mp4=target,
-                        duration=args.duration,
-                        aspect_ratio=args.aspect_ratio,
-                        resolution=args.resolution,
-                    )
-                    engine = "ffmpeg-animatic-preview"
-                else:
-                    raise RuntimeError(
-                        "GEMINI_API_KEY is not set. Add GEMINI_API_KEY as a GitHub Actions secret "
-                        "for AI animation, or run with --preview-animatic."
-                    )
-
-                results.append(
-                    {
-                        "style": style,
-                        "label": preset["label"],
-                        "mode": args.mode,
-                        "engine": engine,
-                        "path": str(target.relative_to(REPO_ROOT)) if target.is_relative_to(REPO_ROOT) else str(target),
-                        "size_bytes": target.stat().st_size,
-                        "duration": args.duration,
-                        "resolution": args.resolution,
-                        "aspect_ratio": args.aspect_ratio,
-                    }
-                )
-        else:
-            if not has_key:
-                raise RuntimeError(
-                    "GEMINI_API_KEY is required for --mode video restyling."
-                )
-            work_dir = out_dir / "temp_source"
-            try:
-                if args.source_file:
-                    raw_clip = Path(args.source_file)
-                else:
-                    raw_clip = download_source_video(args.source_url, work_dir)
-                prepped = prep_source_video(
-                    input_video=raw_clip,
-                    output_video=work_dir / "prepped.mp4",
-                    start_time=args.start_time,
-                    duration=args.duration,
-                    aspect_ratio=args.aspect_ratio,
-                    keep_audio=args.keep_audio,
-                )
-                for style in styles:
-                    preset = STYLE_PRESETS[style]
-                    prompt = args.custom_prompt.strip() or preset["video_prompt"]
-                    target = out_dir / f"restyle_{style}.mp4"
-                    render_with_gemini_omni(
-                        prompt=prompt,
-                        output_mp4=target,
-                        model=args.model,
-                        aspect_ratio=args.aspect_ratio,
-                        duration=args.duration,
-                        resolution=args.resolution,
-                        timeout=args.timeout,
-                        source_video=prepped,
-                    )
-                    results.append(
-                        {
-                            "style": style,
-                            "label": preset["label"],
-                            "mode": args.mode,
-                            "engine": args.model,
-                            "path": str(target.relative_to(REPO_ROOT)) if target.is_relative_to(REPO_ROOT) else str(target),
-                            "size_bytes": target.stat().st_size,
-                            "duration": args.duration,
-                            "resolution": args.resolution,
-                            "aspect_ratio": args.aspect_ratio,
-                        }
-                    )
-            finally:
-                shutil.rmtree(work_dir, ignore_errors=True)
 
         (out_dir / "manifest.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
         print(json.dumps(results, indent=2))
@@ -659,6 +1095,8 @@ def main() -> int:
     except Exception as exc:
         print(f"Error: {sanitize_error(exc)}", file=sys.stderr)
         return 1
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

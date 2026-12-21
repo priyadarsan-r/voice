@@ -1,46 +1,40 @@
-# Animated Viral Meme Reels
+# Animated Viral Meme Reels (10–60s)
 
-Automated pipeline that turns famous short funny internet clips into vertical `9:16` animated Instagram Reels on **GitHub Actions** using **Gemini Omni 1.2 Flash** (`gemini-omni-1.2-flash`).
+Automated pipeline that downloads a famous funny video (**10–60 seconds**), enforces the `10–60s` Instagram Reel duration rule on both the original and final animated video, and renders a vertical `9:16` animated MP4 on **GitHub Actions**.
 
-## Included Starter Clip: **Dramatic Chipmunk** (2007)
+## Default Test Clip: **"Wait a minute, who are you?"** (Kazoo Kid)
 
-Two matched `9:16` start → end keyframe pairs are committed in [`assets/`](assets/):
+When `source_video_url` is left blank, the pipeline automatically fetches the classic *"Wait a minute, who are you?"* (*You On Kazoo!*) video using a fallback list (starting with the 30s YouTube clip and falling back to an Internet Archive mirror if YouTube blocks datacenter IPs).
 
-- **3D Animated Film Style:** `assets/chipmunk_3d_start.jpg` → `assets/chipmunk_3d_end.jpg`
-- **Dramatic Shonen Anime Style:** `assets/chipmunk_anime_start.jpg` → `assets/chipmunk_anime_end.jpg`
+## Two Animation Engines
+
+- **`code` (no API key required):** Real frame-by-frame **OpenCV + NumPy** cartoon/anime animation! Applies multi-pass bilateral cel-shading, color quantization, adaptive ink outlines, vibrant color grading, vertical `9:16` blurred-canvas framing, and subtle punchline zoom synced to audio energy peaks while preserving the original audio 1:1.
+- **`gemini` (when `GEMINI_API_KEY` secret is set):** Uses **Gemini Omni 1.2 Flash** (`gemini-omni-1.2-flash`). Videos longer than 15s (16–60s) are automatically split into `<=15s` chunks, animated individually, and concatenated back into one seamless `10–60s` Reel.
+- **`auto` (default):** Uses `gemini` when `GEMINI_API_KEY` is configured, and `code` otherwise.
 
 ## Running on GitHub Actions
 
-1. Add your Gemini API key as a repository secret (**Settings → Secrets and variables → Actions → New repository secret**):
-   - Name: `GEMINI_API_KEY`
-   - Value: your Gemini API key from Google AI Studio
-2. Open the **Actions** tab → **Animate Funny Video Reel** → **Run workflow**:
-   - `mode`: `keyframes` (starter *Dramatic Chipmunk* pairs) or `video` (download & restyle any short clip URL)
-   - `style`: `both`, `3d`, `anime`, `claymation`, or `comic`
-   - `duration`: `3`–`10` seconds for `keyframes` (default `5`), `3`–`15` seconds for `video`
-   - `resolution`: `720p` (default), `1080p`, or `4k`
-   - `source_video_url` / `start_time` / `keep_audio`: used when `mode=video`
-3. Download the rendered `.mp4` files from the workflow run's **Artifacts** section.
+1. Pushes to `main`/`master` automatically fetch the **10–60s** *"Wait a minute, who are you?"* clip, animate it frame-by-frame into a `9:16` Reel, verify duration with `ffprobe`, and upload both the **animated MP4** and **trimmed original MP4** as workflow artifacts.
+2. To run any custom video manually:
+   - Open **Actions → Animate Funny Video Reel → Run workflow**
+   - Pick `engine` (`auto`, `code`, `gemini`), `style` (`anime`, `comic`, `3d`, `claymation`, `both`), `duration` (`0` = auto `10–60s`, or explicit `10`–`60`), and optional `source_video_url` / `start_time` / `caption`.
+3. Download the rendered `.mp4` files from the run's **Artifacts** panel.
 
-> **Without `GEMINI_API_KEY`:** Pushes automatically validate the script and render downloadable `9:16` **storyboard animatic previews** (`*_animatic_preview.mp4`) using `ffmpeg` plus a synthesized dramatic *"dun-dun-DUUUN"* chord so the end-to-end GitHub Actions pipeline works right away. Once `GEMINI_API_KEY` is configured, runs switch automatically to full AI animation via `gemini-omni-1.2-flash`.
+> **Optional AI Upgrade:** Add `GEMINI_API_KEY` under **Settings → Secrets and variables → Actions** to switch `auto` mode from OpenCV code animation to generative AI animation via `gemini-omni-1.2-flash`.
 
 ## Local Usage
 
 ```bash
 pip install -r requirements.txt
 
-# Validate config and assets (no API key required)
+# Validate config
 python3 scripts/animate_reel.py --dry-run
 
-# Render a storyboard animatic preview (requires ffmpeg)
-python3 scripts/animate_reel.py --preview-animatic --style both
+# Fetch "Wait a minute, who are you?" and animate it in code (no API key needed)
+python3 scripts/animate_reel.py --engine code --style anime --duration 0
 
-# Full AI animation via Gemini Omni 1.2 Flash
-export GEMINI_API_KEY="your-key"
-python3 scripts/animate_reel.py --mode keyframes --style both --duration 5 --resolution 1080p
-
-# Restyle any short funny video URL
-python3 scripts/animate_reel.py --mode video \
-  --source-url "https://www.youtube.com/watch?v=jHjFxJVeCQs" \
-  --style anime --start-time 0 --duration 5 --keep-audio
+# Animate a custom 10-60s funny video URL
+python3 scripts/animate_reel.py \
+  --source-url "https://www.youtube.com/watch?v=ChpmKkWBb4w" \
+  --style comic --duration 20 --aspect-ratio 9:16
 ```
