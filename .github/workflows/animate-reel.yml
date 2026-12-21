@@ -1,0 +1,215 @@
+name: Animate Funny Video Reel
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Animation mode (keyframes = starter Dramatic Chipmunk pairs, video = restyle a URL)"
+        required: true
+        type: choice
+        default: keyframes
+        options:
+          - keyframes
+          - video
+      style:
+        description: "Animation style preset"
+        required: true
+        type: choice
+        default: both
+        options:
+          - both
+          - 3d
+          - anime
+          - claymation
+          - comic
+      duration:
+        description: "Clip duration in seconds (3-10 for keyframes, 3-15 for video)"
+        required: true
+        type: string
+        default: "5"
+      resolution:
+        description: "Output video resolution"
+        required: true
+        type: choice
+        default: 720p
+        options:
+          - 720p
+          - 1080p
+          - 4k
+      aspect_ratio:
+        description: "Output aspect ratio (9:16 for Instagram Reels)"
+        required: true
+        type: choice
+        default: "9:16"
+        options:
+          - "9:16"
+          - "16:9"
+      source_video_url:
+        description: "Source video URL (required only when mode=video)"
+        required: false
+        type: string
+        default: ""
+      start_time:
+        description: "Start time offset for mode=video (seconds or MM:SS)"
+        required: false
+        type: string
+        default: "0"
+      keep_audio:
+        description: "Keep original audio when mode=video"
+        required: false
+        type: boolean
+        default: true
+      custom_prompt:
+        description: "Optional custom prompt override"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Validate inputs only without rendering"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: animate-reel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  animate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      INPUT_MODE: ${{ inputs.mode || 'keyframes' }}
+      INPUT_STYLE: ${{ inputs.style || 'both' }}
+      INPUT_DURATION: ${{ inputs.duration || '5' }}
+      INPUT_RESOLUTION: ${{ inputs.resolution || '720p' }}
+      INPUT_ASPECT_RATIO: ${{ inputs.aspect_ratio || '9:16' }}
+      INPUT_SOURCE_URL: ${{ inputs.source_video_url || '' }}
+      INPUT_START_TIME: ${{ inputs.start_time || '0' }}
+      INPUT_KEEP_AUDIO: ${{ inputs.keep_audio == false && 'false' || 'true' }}
+      INPUT_CUSTOM_PROMPT: ${{ inputs.custom_prompt || '' }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Ensure ffmpeg is installed
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate script syntax and config
+        run: |
+          python3 -m py_compile scripts/animate_reel.py
+          python3 scripts/animate_reel.py \
+            --mode "$INPUT_MODE" \
+            --style "$INPUT_STYLE" \
+            --duration "$INPUT_DURATION" \
+            --resolution "$INPUT_RESOLUTION" \
+            --aspect-ratio "$INPUT_ASPECT_RATIO" \
+            --source-url "$INPUT_SOURCE_URL" \
+            --start-time "$INPUT_START_TIME" \
+            --custom-prompt "$INPUT_CUSTOM_PROMPT" \
+            --dry-run
+
+      - name: Render animated Reel(s)
+        if: env.INPUT_DRY_RUN != 'true'
+        id: render
+        run: |
+          ARGS=(
+            --mode "$INPUT_MODE"
+            --style "$INPUT_STYLE"
+            --duration "$INPUT_DURATION"
+            --resolution "$INPUT_RESOLUTION"
+            --aspect-ratio "$INPUT_ASPECT_RATIO"
+            --start-time "$INPUT_START_TIME"
+            --output-dir output
+          )
+
+          if [ "$INPUT_KEEP_AUDIO" = "true" ]; then
+            ARGS+=(--keep-audio)
+          else
+            ARGS+=(--no-keep-audio)
+          fi
+
+          if [ -n "$INPUT_SOURCE_URL" ]; then
+            ARGS+=(--source-url "$INPUT_SOURCE_URL")
+          fi
+
+          if [ -n "$INPUT_CUSTOM_PROMPT" ]; then
+            ARGS+=(--custom-prompt "$INPUT_CUSTOM_PROMPT")
+          fi
+
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "engine=gemini-omni-1.2-flash" >> "$GITHUB_OUTPUT"
+            python3 scripts/animate_reel.py "${ARGS[@]}"
+          else
+            if [ "$INPUT_MODE" = "video" ]; then
+              echo "::error::GEMINI_API_KEY secret is required for mode=video. Add it under Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+            echo "::warning::GEMINI_API_KEY secret not found. Rendering ffmpeg storyboard animatic preview(s) instead of Gemini Omni AI animation."
+            echo "engine=ffmpeg-animatic-preview" >> "$GITHUB_OUTPUT"
+            python3 scripts/animate_reel.py "${ARGS[@]}" --preview-animatic
+          fi
+
+      - name: Write workflow summary
+        if: always()
+        run: |
+          {
+            echo "## Animated Viral Meme Reel Output"
+            echo ""
+            if [ -z "$GEMINI_API_KEY" ]; then
+              echo "> **Note:** \`GEMINI_API_KEY\` secret is not configured yet, so this run generated **storyboard animatic previews** with \`ffmpeg\` and synthesized dramatic sound. Add \`GEMINI_API_KEY\` under **Settings → Secrets and variables → Actions** and re-run for full AI animation with \`gemini-omni-1.2-flash\`."
+              echo ""
+            fi
+            if [ -f output/manifest.json ]; then
+              echo "| Style | Mode | Engine | Aspect | Res | Duration | File | Size |"
+              echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
+              python3 - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("output/manifest.json").read_text(encoding="utf-8"))
+          for item in data:
+              size_kb = f"{item['size_bytes'] / 1024:.1f} KB" if "size_bytes" in item else "-"
+              path = item.get("path", "-")
+              print(
+                  f"| {item.get('label', item.get('style'))} | {item.get('mode')} | "
+                  f"`{item.get('engine')}` | {item.get('aspect_ratio')} | "
+                  f"{item.get('resolution')} | {item.get('duration')}s | `{path}` | {size_kb} |"
+              )
+          PY
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload rendered Reel artifacts
+        if: hashFiles('output/*.mp4', 'output/manifest.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: animated-reels-${{ github.run_number }}
+          path: |
+            output/*.mp4
+            output/manifest.json
+          retention-days: 30
+          if-no-files-found: warn

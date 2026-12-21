@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+output/
+media/
+temp_*/
+*.mp4
+*.wav
+!assets/*.jpg
+!assets/*.png
