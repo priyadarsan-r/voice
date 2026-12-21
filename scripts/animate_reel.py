@@ -439,9 +439,15 @@ def find_phrase_timestamp(
         return None
 
     try:
+        import numpy as np
+
+        with wave.open(str(scan_wav), "rb") as wf:
+            pcm = wf.readframes(wf.getnframes())
+        audio_f32 = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+
         print(f"Scanning first {int(max_scan_seconds)}s for phrase '{phrase}' via faster-whisper...")
         model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
-        segments, _ = model.transcribe(str(scan_wav), beam_size=1, word_timestamps=True)
+        segments, _ = model.transcribe(audio_f32, beam_size=1, word_timestamps=True)
         matches: list[tuple[float, str]] = []
         secondary: list[tuple[float, str]] = []
         for seg in segments:
