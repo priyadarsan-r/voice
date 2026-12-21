@@ -31,7 +31,7 @@ on:
         description: "Target Reel duration in seconds (0 = auto keep 10-60s / trim >60s to 30s; or 10-60)"
         required: true
         type: string
-        default: "0"
+        default: "20"
       resolution:
         description: "Output video resolution"
         required: true
@@ -58,6 +58,11 @@ on:
         required: false
         type: string
         default: "0"
+      find_phrase:
+        description: "Optional spoken quote to auto-locate in long source videos"
+        required: false
+        type: string
+        default: ""
       keep_audio:
         description: "Keep original funny audio synced to the animated Reel"
         required: false
@@ -94,12 +99,13 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       INPUT_ENGINE: ${{ inputs.engine || 'auto' }}
       INPUT_STYLE: ${{ inputs.style || 'anime' }}
-      INPUT_DURATION: ${{ inputs.duration || '0' }}
+      INPUT_DURATION: ${{ inputs.duration || '20' }}
       INPUT_RESOLUTION: ${{ inputs.resolution || '720p' }}
       INPUT_ASPECT_RATIO: ${{ inputs.aspect_ratio || '9:16' }}
       INPUT_SOURCE_URL: ${{ inputs.source_video_url || '' }}
       INPUT_START_TIME: ${{ inputs.start_time || '0' }}
-      INPUT_KEEP_AUDIO: ${{ inputs.keep_audio == false && 'false' || 'true' }}
+      INPUT_FIND_PHRASE: ${{ inputs.find_phrase || '' }}
+      INPUT_KEEP_AUDIO: ${{ github.event_name != 'workflow_dispatch' && 'true' || (inputs.keep_audio && 'true' || 'false') }}
       INPUT_CAPTION: ${{ inputs.caption || 'WAIT A MINUTE, WHO ARE YOU?' }}
       INPUT_CUSTOM_PROMPT: ${{ inputs.custom_prompt || '' }}
       INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
@@ -123,22 +129,34 @@ jobs:
           ffmpeg -version | head -n 1
 
       - name: Install Python dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          if [ -z "$INPUT_SOURCE_URL" ] || [ -n "$INPUT_FIND_PHRASE" ]; then
+            pip install "faster-whisper>=1.1.0"
+          fi
 
       - name: Validate script syntax and config
         run: |
           python3 -m py_compile scripts/animate_reel.py
-          python3 scripts/animate_reel.py \
-            --engine "$INPUT_ENGINE" \
-            --style "$INPUT_STYLE" \
-            --duration "$INPUT_DURATION" \
-            --resolution "$INPUT_RESOLUTION" \
-            --aspect-ratio "$INPUT_ASPECT_RATIO" \
-            --source-url "$INPUT_SOURCE_URL" \
-            --start-time "$INPUT_START_TIME" \
-            --caption "$INPUT_CAPTION" \
-            --custom-prompt "$INPUT_CUSTOM_PROMPT" \
+          ARGS=(
+            --engine "$INPUT_ENGINE"
+            --style "$INPUT_STYLE"
+            --duration "$INPUT_DURATION"
+            --resolution "$INPUT_RESOLUTION"
+            --aspect-ratio "$INPUT_ASPECT_RATIO"
+            --source-url "$INPUT_SOURCE_URL"
+            --start-time "$INPUT_START_TIME"
+            --find-phrase "$INPUT_FIND_PHRASE"
+            --caption "$INPUT_CAPTION"
+            --custom-prompt "$INPUT_CUSTOM_PROMPT"
             --dry-run
+          )
+          if [ "$INPUT_KEEP_AUDIO" = "true" ]; then
+            ARGS+=(--keep-audio)
+          else
+            ARGS+=(--no-keep-audio)
+          fi
+          python3 scripts/animate_reel.py "${ARGS[@]}"
 
       - name: Download and animate Reel (10-60s)
         if: env.INPUT_DRY_RUN != 'true'
@@ -150,6 +168,7 @@ jobs:
             --resolution "$INPUT_RESOLUTION"
             --aspect-ratio "$INPUT_ASPECT_RATIO"
             --start-time "$INPUT_START_TIME"
+            --find-phrase "$INPUT_FIND_PHRASE"
             --caption "$INPUT_CAPTION"
             --output-dir output
           )

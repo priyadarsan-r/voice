@@ -66,6 +66,7 @@ DEFAULT_SOURCE_CANDIDATES: list[dict[str, str]] = [
         "label": "You On Kazoo (Internet Archive mirror)",
         "url": "https://archive.org/details/youtube-B1tL6rFsyAQ",
         "start_time": "0",
+        "find_phrase": "wait a minute",
     },
 ]
 
@@ -393,6 +394,7 @@ def fetch_source_video(
                 "label": candidate["label"],
                 "url": url,
                 "start_time": default_start_time if source_url.strip() else candidate["start_time"],
+                "find_phrase": candidate.get("find_phrase", ""),
             }
         except Exception as exc:
             msg = f"{candidate['label']} -> {sanitize_error(exc)}"
@@ -402,6 +404,74 @@ def fetch_source_video(
     raise RuntimeError(
         "Failed to download source video from all candidates: " + " | ".join(errors)
     )
+
+
+def find_phrase_timestamp(
+    video_path: Path,
+    phrase: str,
+    work_dir: Path,
+    max_scan_seconds: float = 480.0,
+    lead_in_seconds: float = 4.0,
+) -> float | None:
+    """Locate a spoken meme quote in a long video using faster-whisper (tiny.en)."""
+    phrase_clean = re.sub(r"[^a-z0-9 ]+", "", phrase.lower()).strip()
+    if not phrase_clean:
+        return None
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        print("faster-whisper not installed; skipping phrase timestamp lookup.", file=sys.stderr)
+        return None
+
+    ffmpeg = require_binary("ffmpeg")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    scan_wav = work_dir / "phrase_scan.wav"
+    cmd = [
+        ffmpeg, "-y",
+        "-i", str(video_path),
+        "-t", f"{max_scan_seconds:.1f}",
+        "-vn", "-ac", "1", "-ar", "16000",
+        str(scan_wav),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not scan_wav.exists():
+        print(f"Could not extract audio for phrase scan: {sanitize_error(proc.stderr)}", file=sys.stderr)
+        return None
+
+    try:
+        print(f"Scanning first {int(max_scan_seconds)}s for phrase '{phrase}' via faster-whisper...")
+        model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+        segments, _ = model.transcribe(str(scan_wav), beam_size=1, word_timestamps=True)
+        matches: list[tuple[float, str]] = []
+        secondary: list[tuple[float, str]] = []
+        for seg in segments:
+            text_raw = (seg.text or "").strip()
+            text_norm = re.sub(r"[^a-z0-9 ]+", "", text_raw.lower())
+            if phrase_clean in text_norm:
+                print(f"  [MATCH] {seg.start:.2f}s-{seg.end:.2f}s: {text_raw}")
+                hit_t = seg.start
+                if seg.words:
+                    for w in seg.words:
+                        wn = re.sub(r"[^a-z0-9]+", "", (w.word or "").lower())
+                        if wn == phrase_clean.split()[0]:
+                            hit_t = w.start
+                            break
+                matches.append((hit_t, text_raw))
+                break
+            elif "who are you" in text_norm or "wait" in text_norm:
+                print(f"  [NEAR]  {seg.start:.2f}s-{seg.end:.2f}s: {text_raw}")
+                secondary.append((seg.start, text_raw))
+        chosen = matches[0] if matches else (
+            next((m for m in secondary if "who are you" in m[1].lower()), None)
+        )
+        if chosen:
+            start_at = max(0.0, chosen[0] - lead_in_seconds)
+            print(f"Selected start_time={start_at:.2f}s (quote at {chosen[0]:.2f}s: '{chosen[1]}')")
+            return start_at
+        print(f"Phrase '{phrase}' not found in first {int(max_scan_seconds)}s.")
+        return None
+    finally:
+        scan_wav.unlink(missing_ok=True)
 
 
 def prepare_source_clip(
@@ -975,6 +1045,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-url", default="", help="Video URL (defaults to Kazoo Kid 'Wait a minute, who are you?').")
     parser.add_argument("--source-file", default="", help="Optional local video file path.")
     parser.add_argument("--start-time", default="0", help="Start timestamp (seconds or MM:SS).")
+    parser.add_argument(
+        "--find-phrase",
+        default="",
+        help="Optional spoken quote to auto-locate in a long source video (requires faster-whisper).",
+    )
     parser.add_argument("--keep-audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--caption", default="WAIT A MINUTE, WHO ARE YOU?", help="Top Reel badge text for code engine.")
     parser.add_argument("--custom-prompt", default="", help="Custom prompt override for Gemini Omni engine.")
@@ -1006,7 +1081,8 @@ def main() -> int:
         print(
             f"DRY RUN OK: engine={active_engine} styles={styles} "
             f"duration={'auto(10-60s)' if args.duration == 0 else f'{args.duration}s'} "
-            f"aspect={args.aspect_ratio} res={args.resolution} source='{source_desc}'"
+            f"aspect={args.aspect_ratio} res={args.resolution} keep_audio={args.keep_audio} "
+            f"source='{source_desc}'"
         )
         manifest = [
             {
@@ -1032,11 +1108,29 @@ def main() -> int:
             dest_dir=work_dir,
             default_start_time=args.start_time,
         )
+        raw_info = probe_video_info(raw_video)
+        start_time = source_meta["start_time"]
+        phrase_hint = args.find_phrase.strip() or source_meta.get("find_phrase", "")
+        if (
+            phrase_hint
+            and raw_info["duration"] > MAX_REEL_SECONDS
+            and parse_start_seconds(start_time) == 0.0
+        ):
+            found_ts = find_phrase_timestamp(
+                raw_video,
+                phrase_hint,
+                work_dir,
+                max_scan_seconds=min(raw_info["duration"], 900.0),
+                lead_in_seconds=4.0,
+            )
+            if found_ts is not None:
+                start_time = f"{found_ts:.2f}"
+
         trimmed_path = out_dir / f"{DEFAULT_CLIP_NAME}_original.mp4" if not args.source_url and not args.source_file else out_dir / "source_original.mp4"
         prepped_video, prepped_info = prepare_source_clip(
             input_video=raw_video,
             output_video=trimmed_path,
-            start_time=source_meta["start_time"],
+            start_time=start_time,
             requested_duration=args.duration,
             keep_audio=args.keep_audio,
         )
