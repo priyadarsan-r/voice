@@ -7,6 +7,14 @@
       "engine": "opencv-code-animation",
       "output": "output/sneezing_baby_panda_anime_animated.mp4",
       "output_duration": 16.17
+    },
+    {
+      "id": "keyboard_cat",
+      "title": "Keyboard Cat",
+      "completed_at": "2026-12-22T03:24:06.412673+00:00",
+      "engine": "opencv-code-animation",
+      "output": "output/keyboard_cat_comic_animated.mp4",
+      "output_duration": 30.0
     }
   ],
   "failed": []
