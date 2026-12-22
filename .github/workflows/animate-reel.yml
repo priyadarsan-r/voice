@@ -115,6 +115,7 @@ jobs:
     timeout-minutes: 45
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
       GH_TOKEN: ${{ github.token }}
       INPUT_CLIP_ID: ${{ inputs.clip_id || '' }}
       INPUT_ENGINE: ${{ inputs.engine || 'auto' }}
@@ -154,6 +155,27 @@ jobs:
           if [ -n "$INPUT_FIND_PHRASE" ]; then
             pip install "faster-whisper>=1.1.0"
           fi
+
+      - name: Start PO-token provider (helps yt-dlp past YouTube bot checks)
+        continue-on-error: true
+        run: |
+          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          for i in $(seq 1 15); do
+            if curl -fs http://127.0.0.1:4416/ping >/dev/null 2>&1; then
+              echo "PO-token provider is up."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PO-token provider did not come up; continuing without it."
+
+      - name: Install YouTube cookies (optional secret)
+        if: env.YOUTUBE_COOKIES_B64 != ''
+        run: |
+          printf '%s' "$YOUTUBE_COOKIES_B64" | base64 -d > /tmp/yt-cookies.txt
+          chmod 600 /tmp/yt-cookies.txt
+          echo "YOUTUBE_COOKIES_FILE=/tmp/yt-cookies.txt" >> "$GITHUB_ENV"
+          echo "YouTube cookies installed from secret."
 
       - name: Build pipeline arguments
         run: |
@@ -196,7 +218,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/animate_reel.py
           mapfile -t ARGS < /tmp/pipeline_args.txt
-          python3 scripts/animate_reel.py "${ARGS[@]}" --dry-run
+          python3 scripts/animate_reel.py "${ARGS[@]}" --dry-run --output-dir /tmp/validate-output
 
       - name: Download and animate Reel (10-60s)
         if: env.INPUT_DRY_RUN != 'true'
