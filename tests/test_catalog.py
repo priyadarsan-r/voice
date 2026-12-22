@@ -48,3 +48,18 @@ class CatalogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnimeganWeightsTest(unittest.TestCase):
+    def test_weights_selection(self):
+        self.assertEqual(ar.animegan_weights_for_clip({"kind": "meme"}), "paprika")
+        self.assertEqual(
+            ar.animegan_weights_for_clip({"kind": "expression"}),
+            "face_paint_512_v2",
+        )
+        self.assertEqual(
+            ar.animegan_weights_for_clip({"kind": "meme"}, "celeba_distill"),
+            "celeba_distill",
+        )
+        with self.assertRaises(ValueError):
+            ar.animegan_weights_for_clip(None, "nope")

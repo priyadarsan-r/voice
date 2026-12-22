@@ -975,6 +975,195 @@ def animate_video_in_code(
     return output_mp4
 
 
+ANIMEGAN_WEIGHTS = {
+    # Scene/meme clips: Paprika style is trained on scenery + characters.
+    "paprika": "https://github.com/bryandlee/animegan2-pytorch/raw/main/weights/paprika.pt",
+    # Face close-ups: FacePortrait v2 is trained on 512x512 faces.
+    "face_paint_512_v2": "https://github.com/bryandlee/animegan2-pytorch/raw/main/weights/face_paint_512_v2.pt",
+    "celeba_distill": "https://github.com/bryandlee/animegan2-pytorch/raw/main/weights/celeba_distill.pt",
+}
+
+
+def animegan_weights_for_clip(clip: dict[str, Any] | None, requested: str = "auto") -> str:
+    """Pick AnimeGANv2 weights: explicit request > catalog field > clip kind."""
+    if requested and requested != "auto":
+        if requested not in ANIMEGAN_WEIGHTS:
+            raise ValueError(f"Unknown AnimeGAN weights: {requested}")
+        return requested
+    clip = clip or {}
+    named = str(clip.get("animegan_weights") or "")
+    if named in ANIMEGAN_WEIGHTS:
+        return named
+    if clip.get("kind") == "expression":
+        return "face_paint_512_v2"
+    return "paprika"
+
+
+def ensure_animegan_weights(name: str) -> Path:
+    """Download pretrained AnimeGANv2 weights from bryandlee/animegan2-pytorch."""
+    import urllib.request
+
+    cache_dir = Path(os.environ.get("ANIMEGAN_CACHE_DIR", Path.home() / ".cache" / "voice-animegan"))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / f"{name}.pt"
+    if dest.is_file() and dest.stat().st_size > 1_000_000:
+        return dest
+    url = ANIMEGAN_WEIGHTS[name]
+    print(f"Downloading AnimeGANv2 weights '{name}' from {url}")
+    tmp = dest.with_suffix(".pt.part")
+    urllib.request.urlretrieve(url, tmp)
+    if tmp.stat().st_size <= 1_000_000:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Downloaded AnimeGAN weights look truncated: {name}")
+    tmp.replace(dest)
+    return dest
+
+
+def animate_video_with_animegan(
+    source_video: Path,
+    output_mp4: Path,
+    style: str,
+    aspect_ratio: str,
+    resolution: str,
+    keep_audio: bool,
+    caption_text: str,
+    weights_name: str = "paprika",
+) -> Path:
+    """Animate with AnimeGANv2 (bryandlee/animegan2-pytorch) frame by frame on CPU.
+
+    Free and fully automatic in GitHub Actions: the workflow installs CPU
+    PyTorch, weights (~8.6 MB) download from the upstream repo, and frames are
+    stylized in batches at 15 fps (ANIMEGAN_FPS) to keep CI runtime sane.
+    """
+    import cv2
+    import numpy as np
+    import torch
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from animegan_model import Generator
+
+    torch.set_num_threads(max(1, os.cpu_count() or 2))
+    weights_path = ensure_animegan_weights(weights_name)
+    model = Generator()
+    state = torch.load(weights_path, map_location="cpu", weights_only=True)
+    model.load_state_dict(state)
+    model.eval()
+
+    cfg = STYLE_PRESETS[style]["code"]
+    out_w, out_h = RESOLUTION_DIMS.get(resolution, RESOLUTION_DIMS["720p"]).get(aspect_ratio, (720, 1280))
+    if out_w > 1080 and aspect_ratio == "9:16":
+        out_w, out_h = 1080, 1920
+    target_fps = float(os.environ.get("ANIMEGAN_FPS", "15"))
+    info = probe_video_info(source_video)
+    duration = info["duration"]
+    validate_reel_duration(duration, "Source video for AnimeGAN animation")
+
+    work_dir = output_mp4.parent / f"temp_animegan_{style}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    raw_mp4 = work_dir / "video_only.mp4"
+
+    cap = cv2.VideoCapture(str(source_video))
+    if not cap.isOpened():
+        raise RuntimeError(f"OpenCV could not open source video: {source_video}")
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    total_src_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or round(duration * src_fps))
+    audio_env = compute_audio_envelope(source_video, src_fps, total_src_frames, work_dir)
+    rng = np.random.default_rng(42)
+
+    writer = cv2.VideoWriter(str(raw_mp4), cv2.VideoWriter_fourcc(*"mp4v"),
+                             float(target_fps), (out_w, out_h))
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError("OpenCV VideoWriter failed to initialize.")
+
+    label_text = caption_text.strip() or f"{STYLE_PRESETS[style]['label'].upper()} EDITION"
+    print(f"AnimeGANv2 ({weights_name}) animating: {duration:.2f}s -> {out_w}x{out_h} @ {target_fps}fps...")
+
+    def prep(frame: Any) -> tuple[Any, int, int]:
+        fh, fw = frame.shape[:2]
+        scale = min(1.0, 512 / max(fw, fh))
+        nw = max(256, int(round(fw * scale / 32)) * 32)
+        nh = max(256, int(round(fh * scale / 32)) * 32)
+        resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 127.5 - 1.0
+        return np.transpose(rgb, (2, 0, 1)), nw, nh
+
+    frame_step = max(1.0, src_fps / target_fps)
+    next_emit = 0.0
+    src_idx = 0
+    written = 0
+    last_frame = None
+    prev_styled = None
+    batch: list[tuple[Any, int]] = []
+
+    def flush_batch() -> None:
+        nonlocal written, last_frame, prev_styled
+        if not batch:
+            return
+        tensors = torch.from_numpy(np.stack([b[0] for b in batch]))
+        with torch.no_grad():
+            outputs = model(tensors).cpu().numpy()
+        for (_, idx), out in zip(batch, outputs):
+            img = ((np.transpose(out, (1, 2, 0)) * 0.5 + 0.5).clip(0, 1) * 255).astype(np.uint8)
+            styled = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+            # Gentle temporal blend tames AnimeGAN frame-to-frame flicker
+            if prev_styled is not None and prev_styled.shape == styled.shape:
+                styled = cv2.addWeighted(styled, 0.82, prev_styled, 0.18, 0)
+            prev_styled = styled
+            energy = audio_env[min(idx, len(audio_env) - 1)] if audio_env else 0.0
+            zoom = 1.0 + max(0.0, energy - 0.55) * 0.22
+            if aspect_ratio == "9:16":
+                reel_frame = compose_vertical_reel_frame(styled, out_w, out_h, zoom, 0, 0, label_text)
+            else:
+                reel_frame = cv2.resize(styled, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+            writer.write(reel_frame)
+            last_frame = reel_frame
+            written += 1
+        batch.clear()
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if src_idx + 1e-6 >= next_emit:
+                tensor, _, _ = prep(frame)
+                batch.append((tensor, src_idx))
+                if len(batch) >= 4:
+                    flush_batch()
+                next_emit += frame_step
+            src_idx += 1
+        flush_batch()
+        min_expected = int(math.floor(duration * target_fps))
+        while last_frame is not None and written < min_expected:
+            writer.write(last_frame)
+            written += 1
+    finally:
+        cap.release()
+        writer.release()
+
+    if written == 0:
+        raise RuntimeError("No frames were rendered during AnimeGAN animation.")
+
+    ffmpeg = require_binary("ffmpeg")
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-i", str(raw_mp4)]
+    if keep_audio and info["has_audio"]:
+        cmd.extend(["-i", str(source_video), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"])
+    else:
+        cmd.extend(["-map", "0:v:0", "-an"])
+    cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-shortest", "-movflags", "+faststart", str(output_mp4)])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg mux failed: {sanitize_error(proc.stderr)}")
+    shutil.rmtree(work_dir, ignore_errors=True)
+    out_info = probe_video_info(output_mp4)
+    validate_reel_duration(out_info["duration"], f"Animated output ({style})")
+    print(f"Saved AnimeGAN Reel: {output_mp4} ({out_info['duration']:.2f}s, {output_mp4.stat().st_size} bytes)")
+    return output_mp4
+
+
 def upload_and_wait(client: Any, types_mod: Any, file_path: Path, max_timeout: int = 300) -> dict[str, str]:
     mime_type = detect_mime_type(file_path)
     print(f"Uploading {file_path.name} ({file_path.stat().st_size} bytes, {mime_type})...")
@@ -1184,9 +1373,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--engine",
-        choices=["auto", "code", "gemini"],
-        default="auto",
-        help="Animation engine: 'code' (OpenCV cartoonizer), 'gemini' (Omni 1.2 Flash), or 'auto'.",
+        choices=["animegan", "auto", "code", "gemini"],
+        default="animegan",
+        help="Animation engine: 'animegan' (AnimeGANv2, free, default), 'code' (OpenCV toon), "
+             "'gemini' (paid Omni), or 'auto' (animegan with code fallback).",
     )
     parser.add_argument(
         "--style",
@@ -1214,6 +1404,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--caption", default="", help="Top Reel badge text for code engine.")
     parser.add_argument("--custom-prompt", default="", help="Custom prompt override for Gemini Omni engine.")
+    parser.add_argument(
+        "--animegan-weights",
+        choices=["auto", "paprika", "face_paint_512_v2", "celeba_distill"],
+        default="auto",
+        help="AnimeGANv2 weights (auto = paprika for meme/scene clips, face_paint_512_v2 for expression clips).",
+    )
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--dry-run", action="store_true", help="Validate config without downloading or rendering.")
@@ -1251,7 +1447,7 @@ def render_one(args: argparse.Namespace, clip: dict[str, Any] | None = None) -> 
     has_key = get_api_key() is not None
     active_engine = args.engine
     if active_engine == "auto":
-        active_engine = "gemini" if has_key else "code"
+        active_engine = "animegan"
 
     duration = args.duration or int((clip or {}).get("target_duration") or 0)
     badge = args.caption.strip() or (clip or {}).get("badge") or "WAIT A MINUTE, WHO ARE YOU?"
@@ -1336,7 +1532,39 @@ def render_one(args: argparse.Namespace, clip: dict[str, Any] | None = None) -> 
             preset = STYLE_PRESETS[style]
             out_mp4 = out_dir / f"{clip_slug}_{style}_animated.mp4"
             engine_label = "opencv-code-animation"
-            if active_engine == "gemini":
+            if active_engine == "animegan":
+                weights_name = animegan_weights_for_clip(clip, args.animegan_weights)
+                try:
+                    animate_video_with_animegan(
+                        source_video=prepped_video,
+                        output_mp4=out_mp4,
+                        style=style,
+                        aspect_ratio=args.aspect_ratio,
+                        resolution=args.resolution,
+                        keep_audio=args.keep_audio,
+                        caption_text=badge,
+                        weights_name=weights_name,
+                    )
+                    engine_label = f"animegan2-{weights_name}"
+                except Exception as exc:
+                    # A scheduled run must never come back empty-handed:
+                    # fall back to the free OpenCV toon and say so in the manifest.
+                    print(
+                        f"AnimeGAN engine failed ({sanitize_error(exc)}); "
+                        "falling back to code animation.",
+                        file=sys.stderr,
+                    )
+                    animate_video_in_code(
+                        source_video=prepped_video,
+                        output_mp4=out_mp4,
+                        style=style,
+                        aspect_ratio=args.aspect_ratio,
+                        resolution=args.resolution,
+                        keep_audio=args.keep_audio,
+                        caption_text=badge,
+                    )
+                    engine_label = "opencv-code-animation (animegan fallback)"
+            elif active_engine == "gemini":
                 prompt = args.custom_prompt.strip() or preset["gemini_prompt"]
                 try:
                     animate_video_with_gemini_omni(
@@ -1430,7 +1658,7 @@ def main() -> int:
     has_key = get_api_key() is not None
     active_engine = args.engine
     if active_engine == "auto":
-        active_engine = "gemini" if has_key else "code"
+        active_engine = "animegan"
 
     clips: list[dict[str, Any]] = []
     state: dict[str, Any] = {"completed": [], "failed": []}
