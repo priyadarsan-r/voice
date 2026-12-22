@@ -3,6 +3,11 @@
 Download a famous funny short video (10-60 seconds) and convert it into a
 vertical 9:16 animated Instagram Reel.
 
+Catalog automation (--auto-next): renders the next unrendered clip from
+data/clips.json, records completed/failed clips in data/state.json, and
+writes a ready-to-post caption.txt next to the MP4. Scheduled GitHub Actions
+runs use this mode daily, so each run produces a new famous funny video.
+
 Engines:
 - code (zero API key required):
     Real frame-by-frame Python/OpenCV/NumPy cartoon animation pipeline.
@@ -32,11 +37,14 @@ import time
 import urllib.parse
 import urllib.request
 import wave
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "output"
+DEFAULT_CATALOG = REPO_ROOT / "data" / "clips.json"
+DEFAULT_STATE = REPO_ROOT / "data" / "state.json"
 DEFAULT_MODEL = "gemini-omni-1.2-flash"
 
 MIN_REEL_SECONDS = 10
@@ -364,6 +372,7 @@ def fetch_source_video(
     source_file: str,
     dest_dir: Path,
     default_start_time: str,
+    candidates: list[dict[str, str]] | None = None,
 ) -> tuple[Path, dict[str, str]]:
     dest_dir.mkdir(parents=True, exist_ok=True)
 
@@ -373,11 +382,12 @@ def fetch_source_video(
             raise FileNotFoundError(f"Source file not found: {source_file}")
         return path, {"label": path.name, "url": str(path), "start_time": default_start_time}
 
-    candidates = (
-        [{"label": "Custom URL", "url": source_url, "start_time": default_start_time}]
-        if source_url.strip()
-        else DEFAULT_SOURCE_CANDIDATES
-    )
+    if candidates is None:
+        candidates = (
+            [{"label": "Custom URL", "url": source_url, "start_time": default_start_time}]
+            if source_url.strip()
+            else DEFAULT_SOURCE_CANDIDATES
+        )
 
     errors: list[str] = []
     for candidate in candidates:
@@ -393,7 +403,7 @@ def fetch_source_video(
             return raw, {
                 "label": candidate["label"],
                 "url": url,
-                "start_time": default_start_time if source_url.strip() else candidate["start_time"],
+                "start_time": candidate.get("start_time", default_start_time),
                 "find_phrase": candidate.get("find_phrase", ""),
             }
         except Exception as exc:
@@ -486,6 +496,7 @@ def prepare_source_clip(
     start_time: str,
     requested_duration: int,
     keep_audio: bool,
+    strict_source_duration: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Trim and normalize source clip, strictly enforcing the 10-60s Reel range."""
     ffmpeg = require_binary("ffmpeg")
@@ -496,6 +507,11 @@ def prepare_source_clip(
     if src_dur < MIN_REEL_SECONDS - DURATION_TOLERANCE_SECONDS:
         raise ValueError(
             f"Original video is only {src_dur:.2f}s — must be at least {MIN_REEL_SECONDS}s."
+        )
+    if strict_source_duration and src_dur > MAX_REEL_SECONDS + DURATION_TOLERANCE_SECONDS:
+        raise ValueError(
+            f"Original video is {src_dur:.2f}s — catalog clips must be "
+            f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s before trimming."
         )
 
     start_sec = parse_start_seconds(start_time)
@@ -1023,6 +1039,66 @@ def animate_video_with_gemini_omni(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def load_catalog(catalog_path: Path) -> list[dict[str, Any]]:
+    data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    clips = data["clips"] if isinstance(data, dict) else data
+    seen: set[str] = set()
+    for clip in clips:
+        clip_id = clip.get("id", "")
+        if not clip_id or clip_id in seen:
+            raise ValueError(f"Catalog clip ids must be unique and non-empty: {clip_id!r}")
+        seen.add(clip_id)
+        expected = float(clip.get("expected_duration") or 0)
+        if not (MIN_REEL_SECONDS <= expected <= MAX_REEL_SECONDS):
+            raise ValueError(
+                f"Catalog clip {clip_id} expected_duration {expected}s is outside "
+                f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s."
+            )
+        if not clip.get("sources"):
+            raise ValueError(f"Catalog clip {clip_id} has no sources.")
+    return clips
+
+
+def load_state(state_path: Path) -> dict[str, Any]:
+    if not state_path.exists():
+        return {"completed": [], "failed": []}
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state.setdefault("completed", [])
+    state.setdefault("failed", [])
+    return state
+
+
+def save_state(state_path: Path, state: dict[str, Any]) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def pending_clips(
+    clips: list[dict[str, Any]], state: dict[str, Any], include_failed: bool = False
+) -> list[dict[str, Any]]:
+    done = {entry.get("id") for entry in state.get("completed", [])}
+    failed = {entry.get("id") for entry in state.get("failed", [])}
+    return [
+        clip
+        for clip in clips
+        if clip["id"] not in done and (include_failed or clip["id"] not in failed)
+    ]
+
+
+def build_instagram_caption(clip: dict[str, Any]) -> str:
+    title = clip.get("title", "This viral classic")
+    year = clip.get("year")
+    hook = clip.get("hook") or "You remember this one."
+    title_line = f"{title} ({year}), animated" if year else f"{title}, animated"
+    return (
+        f"{hook} 😂\n\n"
+        f"Famous funny videos, reimagined as animation 🎬\n"
+        f"Episode: {title_line}\n\n"
+        f"Which viral video should I animate next? 👇\n\n"
+        f"#animated #funnyvideos #viralvideos #cartoon #memes #reels #nostalgia"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Fetch a 10-60s funny viral video and animate it into a vertical 9:16 Instagram Reel."
@@ -1035,9 +1111,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--style",
-        choices=["anime", "comic", "3d", "claymation", "both"],
-        default="anime",
-        help="Animation style preset ('both' renders anime + comic).",
+        choices=["auto", "anime", "comic", "3d", "claymation", "both"],
+        default="auto",
+        help="Animation style preset ('auto' = catalog clip style or anime; 'both' renders anime + comic).",
     )
     parser.add_argument("--aspect-ratio", choices=["9:16", "16:9"], default="9:16")
     parser.add_argument("--resolution", choices=["360p", "720p", "1080p", "4k"], default="720p")
@@ -1045,10 +1121,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--duration",
         type=int,
         default=0,
-        help="Target Reel duration in seconds (0 = auto keep full 10-60s clip or trim >60s to 30s; otherwise 10-60).",
+        help="Target Reel duration in seconds (0 = auto keep full 10-60s clip; otherwise 10-60).",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--source-url", default="", help="Video URL (defaults to Kazoo Kid 'Wait a minute, who are you?').")
+    parser.add_argument("--source-url", default="", help="Video URL (defaults to the catalog / Kazoo Kid).")
     parser.add_argument("--source-file", default="", help="Optional local video file path.")
     parser.add_argument("--start-time", default="0", help="Start timestamp (seconds or MM:SS).")
     parser.add_argument(
@@ -1057,24 +1133,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional spoken quote to auto-locate in a long source video (requires faster-whisper).",
     )
     parser.add_argument("--keep-audio", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--caption", default="WAIT A MINUTE, WHO ARE YOU?", help="Top Reel badge text for code engine.")
+    parser.add_argument("--caption", default="", help="Top Reel badge text for code engine.")
     parser.add_argument("--custom-prompt", default="", help="Custom prompt override for Gemini Omni engine.")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--dry-run", action="store_true", help="Validate config without downloading or rendering.")
+    parser.add_argument("--catalog", default=str(DEFAULT_CATALOG), help="Catalog of famous 10-60s funny clips.")
+    parser.add_argument("--state", default=str(DEFAULT_STATE), help="Rotation state (completed/failed clip ids).")
+    parser.add_argument(
+        "--auto-next",
+        action="store_true",
+        help="Pick the next unrendered catalog clip, render it, and record it in the state file.",
+    )
+    parser.add_argument("--clip-id", default="", help="Render one specific catalog clip by id.")
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=3,
+        help="In --auto-next mode, try up to this many catalog clips before failing the run.",
+    )
+    parser.add_argument(
+        "--strict-source-duration",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Refuse originals outside 10-60s (default on; catalog mode always strict).",
+    )
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
-    if args.duration != 0 and not (MIN_REEL_SECONDS <= args.duration <= MAX_REEL_SECONDS):
-        print(
-            f"Validation error: --duration must be 0 (auto) or between {MIN_REEL_SECONDS} and {MAX_REEL_SECONDS} seconds.",
-            file=sys.stderr,
-        )
-        return 2
-
-    styles = selected_styles(args.style)
+def render_one(args: argparse.Namespace, clip: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Download one clip, enforce the 10-60s rule, animate it, write manifest + caption."""
+    style_arg = args.style
+    if style_arg == "auto":
+        style_arg = (clip or {}).get("style") or "anime"
+    styles = selected_styles(style_arg)
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     has_key = get_api_key() is not None
@@ -1082,40 +1174,58 @@ def main() -> int:
     if active_engine == "auto":
         active_engine = "gemini" if has_key else "code"
 
-    if args.dry_run:
-        source_desc = args.source_file or args.source_url or DEFAULT_SOURCE_CANDIDATES[0]["label"]
-        print(
-            f"DRY RUN OK: engine={active_engine} styles={styles} "
-            f"duration={'auto(10-60s)' if args.duration == 0 else f'{args.duration}s'} "
-            f"aspect={args.aspect_ratio} res={args.resolution} keep_audio={args.keep_audio} "
-            f"source='{source_desc}'"
-        )
-        manifest = [
-            {
-                "style": s,
-                "label": STYLE_PRESETS[s]["label"],
-                "engine": f"dry-run ({active_engine})",
-                "aspect_ratio": args.aspect_ratio,
-                "resolution": args.resolution,
-                "source": source_desc,
-                "duration_rule": f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s",
-            }
-            for s in styles
-        ]
-        (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        return 0
+    duration = args.duration or int((clip or {}).get("target_duration") or 0)
+    badge = args.caption.strip() or (clip or {}).get("badge") or "WAIT A MINUTE, WHO ARE YOU?"
+    clip_slug = (clip or {}).get("id") or (
+        DEFAULT_CLIP_NAME if not args.source_url and not args.source_file else "funny_reel"
+    )
+    strict = bool(clip) or args.strict_source_duration
 
     work_dir = out_dir / "temp_download"
     results: list[dict[str, Any]] = []
     try:
-        raw_video, source_meta = fetch_source_video(
-            source_url=args.source_url,
-            source_file=args.source_file,
-            dest_dir=work_dir,
-            default_start_time=args.start_time,
-        )
+        # Try each catalog source in turn: a dead link or an out-of-range
+        # original falls through to the next source instead of killing the run.
+        if clip and not args.source_url and not args.source_file:
+            source_attempts: list[list[dict[str, str]] | None] = [
+                [source] for source in clip["sources"]
+            ]
+        else:
+            source_attempts = [None]
+
+        raw_video = None
+        source_meta: dict[str, str] = {}
+        errors: list[str] = []
+        for candidates in source_attempts:
+            try:
+                candidate_video, candidate_meta = fetch_source_video(
+                    source_url=args.source_url,
+                    source_file=args.source_file,
+                    dest_dir=work_dir,
+                    default_start_time=args.start_time,
+                    candidates=candidates,
+                )
+                raw_info = probe_video_info(candidate_video)
+                if strict and not (
+                    MIN_REEL_SECONDS - DURATION_TOLERANCE_SECONDS
+                    <= raw_info["duration"]
+                    <= MAX_REEL_SECONDS + DURATION_TOLERANCE_SECONDS
+                ):
+                    raise ValueError(
+                        f"Original is {raw_info['duration']:.2f}s, outside "
+                        f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s."
+                    )
+                raw_video, source_meta = candidate_video, candidate_meta
+                break
+            except Exception as exc:
+                label = (candidates or [{}])[0].get("label", "source")
+                errors.append(f"{label} -> {sanitize_error(exc)}")
+                print(f"Source attempt failed: {errors[-1]}", file=sys.stderr)
+        if raw_video is None:
+            raise RuntimeError("All sources failed: " + " | ".join(errors))
+
         raw_info = probe_video_info(raw_video)
-        start_time = source_meta["start_time"]
+        start_time = source_meta.get("start_time", args.start_time)
         phrase_hint = args.find_phrase.strip() or source_meta.get("find_phrase", "")
         if (
             phrase_hint
@@ -1132,32 +1242,55 @@ def main() -> int:
             if found_ts is not None:
                 start_time = f"{found_ts:.2f}"
 
-        trimmed_path = out_dir / f"{DEFAULT_CLIP_NAME}_original.mp4" if not args.source_url and not args.source_file else out_dir / "source_original.mp4"
+        trimmed_path = out_dir / f"{clip_slug}_original.mp4"
         prepped_video, prepped_info = prepare_source_clip(
             input_video=raw_video,
             output_video=trimmed_path,
             start_time=start_time,
-            requested_duration=args.duration,
+            requested_duration=duration,
             keep_audio=args.keep_audio,
+            strict_source_duration=strict,
         )
 
-        clip_slug = DEFAULT_CLIP_NAME if not args.source_url and not args.source_file else "funny_reel"
+        instagram_caption = build_instagram_caption(clip) if clip else ""
         for style in styles:
             preset = STYLE_PRESETS[style]
             out_mp4 = out_dir / f"{clip_slug}_{style}_animated.mp4"
+            engine_label = "opencv-code-animation"
             if active_engine == "gemini":
                 prompt = args.custom_prompt.strip() or preset["gemini_prompt"]
-                animate_video_with_gemini_omni(
-                    source_video=prepped_video,
-                    output_mp4=out_mp4,
-                    prompt=prompt,
-                    model=args.model,
-                    aspect_ratio=args.aspect_ratio,
-                    resolution=args.resolution,
-                    keep_audio=args.keep_audio,
-                    timeout=args.timeout,
-                )
-                engine_label = args.model
+                try:
+                    animate_video_with_gemini_omni(
+                        source_video=prepped_video,
+                        output_mp4=out_mp4,
+                        prompt=prompt,
+                        model=args.model,
+                        aspect_ratio=args.aspect_ratio,
+                        resolution=args.resolution,
+                        keep_audio=args.keep_audio,
+                        timeout=args.timeout,
+                    )
+                    engine_label = args.model
+                except Exception as exc:
+                    if args.engine == "gemini":
+                        raise
+                    # auto mode must never leave a scheduled run empty-handed:
+                    # fall back to the free code engine and say so in the manifest.
+                    print(
+                        f"Gemini engine failed ({sanitize_error(exc)}); "
+                        "falling back to code animation.",
+                        file=sys.stderr,
+                    )
+                    animate_video_in_code(
+                        source_video=prepped_video,
+                        output_mp4=out_mp4,
+                        style=style,
+                        aspect_ratio=args.aspect_ratio,
+                        resolution=args.resolution,
+                        keep_audio=args.keep_audio,
+                        caption_text=badge,
+                    )
+                    engine_label = "opencv-code-animation (gemini fallback)"
             else:
                 animate_video_in_code(
                     source_video=prepped_video,
@@ -1166,19 +1299,25 @@ def main() -> int:
                     aspect_ratio=args.aspect_ratio,
                     resolution=args.resolution,
                     keep_audio=args.keep_audio,
-                    caption_text=args.caption,
+                    caption_text=badge,
                 )
-                engine_label = "opencv-code-animation"
 
             out_info = probe_video_info(out_mp4)
             results.append(
                 {
+                    "clip_id": (clip or {}).get("id"),
+                    "title": (clip or {}).get("title"),
+                    "year": (clip or {}).get("year"),
+                    "hook": (clip or {}).get("hook"),
+                    "badge": badge,
+                    "instagram_caption": instagram_caption,
                     "style": style,
                     "label": preset["label"],
                     "engine": engine_label,
-                    "source_label": source_meta["label"],
-                    "source_url": source_meta["url"],
-                    "source_duration": round(prepped_info["duration"], 2),
+                    "source_label": source_meta.get("label"),
+                    "source_url": source_meta.get("url"),
+                    "source_duration": round(raw_info["duration"], 2),
+                    "prepared_duration": round(prepped_info["duration"], 2),
                     "output_duration": round(out_info["duration"], 2),
                     "aspect_ratio": args.aspect_ratio,
                     "resolution": f"{out_info['width']}x{out_info['height']}",
@@ -1190,13 +1329,148 @@ def main() -> int:
             )
 
         (out_dir / "manifest.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        if instagram_caption:
+            (out_dir / "caption.txt").write_text(instagram_caption + "\n", encoding="utf-8")
         print(json.dumps(results, indent=2))
+        return results
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    if args.duration != 0 and not (MIN_REEL_SECONDS <= args.duration <= MAX_REEL_SECONDS):
+        print(
+            f"Validation error: --duration must be 0 (auto) or between {MIN_REEL_SECONDS} and {MAX_REEL_SECONDS} seconds.",
+            file=sys.stderr,
+        )
+        return 2
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    has_key = get_api_key() is not None
+    active_engine = args.engine
+    if active_engine == "auto":
+        active_engine = "gemini" if has_key else "code"
+
+    clips: list[dict[str, Any]] = []
+    state: dict[str, Any] = {"completed": [], "failed": []}
+    if args.auto_next or args.clip_id:
+        clips = load_catalog(Path(args.catalog))
+        state = load_state(Path(args.state))
+
+    if args.dry_run:
+        if args.clip_id:
+            chosen = [c for c in clips if c["id"] == args.clip_id]
+            if not chosen:
+                print(f"Validation error: unknown --clip-id {args.clip_id!r}", file=sys.stderr)
+                return 2
+            next_clip = chosen[0]
+        elif args.auto_next:
+            queue = pending_clips(clips, state)
+            next_clip = queue[0] if queue else None
+        else:
+            next_clip = None
+        source_desc = (
+            args.source_file
+            or args.source_url
+            or (next_clip["title"] if next_clip else DEFAULT_SOURCE_CANDIDATES[0]["label"])
+        )
+        style_arg = args.style
+        if style_arg == "auto":
+            style_arg = (next_clip or {}).get("style") or "anime"
+        print(
+            f"DRY RUN OK: engine={active_engine} styles={selected_styles(style_arg)} "
+            f"duration={'auto(10-60s)' if args.duration == 0 else f'{args.duration}s'} "
+            f"aspect={args.aspect_ratio} res={args.resolution} keep_audio={args.keep_audio} "
+            f"source='{source_desc}'"
+            + (f" clip_id={next_clip['id']}" if next_clip else "")
+            + (f" queue_remaining={len(pending_clips(clips, state))}" if args.auto_next else "")
+        )
+        manifest = [
+            {
+                "clip_id": (next_clip or {}).get("id"),
+                "title": (next_clip or {}).get("title"),
+                "style": s,
+                "label": STYLE_PRESETS[s]["label"],
+                "engine": f"dry-run ({active_engine})",
+                "aspect_ratio": args.aspect_ratio,
+                "resolution": args.resolution,
+                "source": source_desc,
+                "duration_rule": f"{MIN_REEL_SECONDS}-{MAX_REEL_SECONDS}s",
+            }
+            for s in selected_styles(style_arg)
+        ]
+        (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return 0
+
+    try:
+        if args.clip_id:
+            chosen = [c for c in clips if c["id"] == args.clip_id]
+            if not chosen:
+                print(f"Validation error: unknown --clip-id {args.clip_id!r}", file=sys.stderr)
+                return 2
+            render_one(args, clip=chosen[0])
+            return 0
+
+        if args.auto_next:
+            queue = pending_clips(clips, state)
+            if not queue:
+                print(
+                    "Catalog exhausted: every clip is completed or failed. "
+                    "Add new 10-60s clips to data/clips.json.",
+                    file=sys.stderr,
+                )
+                return 1
+            attempts = 0
+            last_error: Exception | None = None
+            for clip in queue:
+                if attempts >= max(1, args.max_attempts):
+                    break
+                attempts += 1
+                print(f"Auto-next attempt {attempts}: {clip['id']} ({clip['title']})")
+                try:
+                    results = render_one(args, clip=clip)
+                except Exception as exc:
+                    last_error = exc
+                    print(f"Clip {clip['id']} failed: {sanitize_error(exc)}", file=sys.stderr)
+                    state["failed"] = [e for e in state["failed"] if e.get("id") != clip["id"]]
+                    state["failed"].append(
+                        {
+                            "id": clip["id"],
+                            "title": clip.get("title"),
+                            "error": sanitize_error(exc),
+                            "failed_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                    )
+                    save_state(Path(args.state), state)
+                    continue
+                state["failed"] = [e for e in state["failed"] if e.get("id") != clip["id"]]
+                state["completed"].append(
+                    {
+                        "id": clip["id"],
+                        "title": clip.get("title"),
+                        "completed_at": datetime.now(timezone.utc).isoformat(),
+                        "engine": results[0].get("engine") if results else None,
+                        "output": results[0].get("path") if results else None,
+                        "output_duration": results[0].get("output_duration") if results else None,
+                    }
+                )
+                save_state(Path(args.state), state)
+                print(f"Recorded {clip['id']} as completed in {args.state}")
+                return 0
+            print(
+                f"Error: {attempts} catalog clip(s) failed in this run. "
+                f"Last error: {sanitize_error(last_error)}",
+                file=sys.stderr,
+            )
+            return 1
+
+        render_one(args)
         return 0
     except Exception as exc:
         print(f"Error: {sanitize_error(exc)}", file=sys.stderr)
         return 1
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
