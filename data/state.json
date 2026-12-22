@@ -15,6 +15,14 @@
       "engine": "opencv-code-animation",
       "output": "output/keyboard_cat_comic_animated.mp4",
       "output_duration": 30.0
+    },
+    {
+      "id": "fenton_richmond_park",
+      "title": "Fenton! Jesus Christ in Richmond Park",
+      "completed_at": "2026-12-22T10:49:53.005098+00:00",
+      "engine": "animegan2-paprika",
+      "output": "output/fenton_richmond_park_anime_animated.mp4",
+      "output_duration": 46.39
     }
   ],
   "failed": [
@@ -35,6 +43,12 @@
       "title": "Damn Daniel",
       "error": "All sources failed: DAMN DANIEL FULL VIDEO -> Failed to download source video from all candidates: DAMN DANIEL FULL VIDEO -> yt-dlp failed: attempt 1: ERROR: [youtube] X3oDvz4YauE: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-y...",
       "failed_at": "2026-12-22T03:53:36.503855+00:00"
+    },
+    {
+      "id": "why_you_always_lying",
+      "title": "Why You Always Lying",
+      "error": "All sources failed: Why You Always Lying (Short Version) -> Failed to download source video from all candidates: Why You Always Lying (Short Version) -> yt-dlp failed: attempt 1: ERROR: [youtube] aIWai4acAhw: Failed to extract any player response; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using yt-dlp -U | attempt 2: ERROR: [youtube] aIWai4acAhw: Failed to extract any player respon...",
+      "failed_at": "2026-12-22T10:41:33.927005+00:00"
     }
   ]
 }
