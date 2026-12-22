@@ -82,17 +82,19 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
     "anime": {
         "label": "Cel-Shaded Anime",
         "gemini_prompt": (
-            "Transform this video into vibrant, expressive Japanese comedy anime with clean "
-            "line art, cel-shading, bold reaction expressions, and crisp lighting. "
-            "Keep the exact comedic timing, framing, lip movements, and original audio the same."
+            "Redraw this video as a clean 2D cartoon (toon) animation: flat cel colors, "
+            "bold clean ink outlines, simple readable shapes, like a modern animated meme. "
+            "Every character and object must look hand-drawn, not like a photo filter. "
+            "Keep the exact comedic timing, framing, movements, and original audio the same."
         ),
         "code": {
             "bilateral_passes": 3,
             "bilateral_d": 7,
             "bilateral_sigma": 75,
             "color_levels": 7,
-            "edge_block": 9,
-            "edge_c": 4,
+            "edge_block": 15,
+            "edge_c": 12,
+            "palette_colors": 14,
             "edge_thick": 1,
             "saturation": 1.38,
             "contrast": 1.10,
@@ -107,25 +109,27 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
     "comic": {
         "label": "Bold Comic Book",
         "gemini_prompt": (
-            "Transform this video into bold retro halftone comic-book animation with thick black "
-            "ink outlines, vibrant pop-art colors, and expressive cartoon shading. "
-            "Keep the exact comedic timing, lip movements, and original audio the same."
+            "Redraw this video as a bold 2D cartoon (toon) animation with thick black ink "
+            "outlines and flat pop-art colors, like an animated meme. Every character and "
+            "object must look hand-drawn, not like a photo filter. "
+            "Keep the exact comedic timing, movements, and original audio the same."
         ),
         "code": {
             "bilateral_passes": 3,
             "bilateral_d": 9,
             "bilateral_sigma": 90,
             "color_levels": 5,
-            "edge_block": 11,
-            "edge_c": 3,
+            "edge_block": 15,
+            "edge_c": 12,
+            "palette_colors": 11,
             "edge_thick": 2,
             "saturation": 1.55,
             "contrast": 1.18,
             "brightness": 6,
-            "fps": 18,
-            "comic_border": True,
+            "fps": 24,
+            "comic_border": False,
             "warm_tint": False,
-            "grain": 4.0,
+            "grain": 0.0,
             "jitter": 0,
         },
     },
@@ -141,8 +145,9 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
             "bilateral_d": 9,
             "bilateral_sigma": 85,
             "color_levels": 12,
-            "edge_block": 9,
-            "edge_c": 7,
+            "edge_block": 15,
+            "edge_c": 14,
+            "palette_colors": 20,
             "edge_thick": 0,
             "saturation": 1.25,
             "contrast": 1.08,
@@ -166,8 +171,9 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
             "bilateral_d": 9,
             "bilateral_sigma": 95,
             "color_levels": 6,
-            "edge_block": 11,
-            "edge_c": 5,
+            "edge_block": 15,
+            "edge_c": 12,
+            "palette_colors": 14,
             "edge_thick": 1,
             "saturation": 1.22,
             "contrast": 1.12,
@@ -637,67 +643,115 @@ def compute_audio_envelope(video_path: Path, fps: float, total_frames: int, work
         wav_path.unlink(missing_ok=True)
 
 
-def stylize_frame(frame_bgr: Any, cfg: dict[str, Any], rng: Any) -> Any:
-    """Apply real frame-by-frame cartoon / anime cel-shading in OpenCV + NumPy."""
+def compute_toon_palette(frames: Any, colors: int) -> Any:
+    """One fixed flat-color palette per clip, so colors do not flicker frame to frame.
+
+    Sampled from several frames across the clip (a single first frame is often
+    a fade or an unrepresentative shot and washes the whole palette out).
+    """
+    import cv2
+    import numpy as np
+
+    if not isinstance(frames, (list, tuple)):
+        frames = [frames]
+    samples = []
+    for frame_bgr in frames:
+        small = cv2.resize(frame_bgr, (160, max(2, int(160 * frame_bgr.shape[0] / frame_bgr.shape[1]))),
+                           interpolation=cv2.INTER_AREA)
+        if hasattr(cv2, "edgePreservingFilter"):
+            small = cv2.edgePreservingFilter(small, flags=1, sigma_s=60, sigma_r=0.45)
+        samples.append(small.reshape(-1, 3).astype(np.float32))
+    data = np.vstack(samples)
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 16, 1.0)
+    _, _, centers = cv2.kmeans(data, max(6, colors), None, criteria, 1, cv2.KMEANS_PP_CENTERS)
+    # Boost palette saturation so toon colors stay vivid after quantization
+    centers_u8 = centers.clip(0, 255).astype(np.uint8).reshape(1, -1, 3)
+    hsv = cv2.cvtColor(centers_u8, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.45, 0, 255)
+    vivid = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR).reshape(-1, 3)
+    return vivid.astype(np.float32)
+
+
+_PALETTE_LUT_CACHE: dict[int, Any] = {}
+
+
+def _palette_lut(palette: Any) -> Any:
+    """32^3-bin lookup table mapping any BGR color to its nearest palette color."""
+    import numpy as np
+
+    key = id(palette)
+    lut = _PALETTE_LUT_CACHE.get(key)
+    if lut is not None:
+        return lut
+    centers = (np.arange(32, dtype=np.float32) * 8 + 4)
+    bb, gg, rr = np.meshgrid(centers, centers, centers, indexing="ij")
+    bins = np.stack([bb, gg, rr], axis=-1).reshape(-1, 3)
+    dists = ((bins[:, None, :] - palette[None, :, :]) ** 2).sum(axis=2)
+    labels = np.argmin(dists, axis=1)
+    lut = palette[labels].clip(0, 255).astype(np.uint8)
+    _PALETTE_LUT_CACHE.clear()
+    _PALETTE_LUT_CACHE[key] = lut
+    return lut
+
+
+def stylize_frame(frame_bgr: Any, cfg: dict[str, Any], rng: Any, palette: Any = None) -> Any:
+    """Toonify one frame: flat cel colors from a fixed palette + clean ink outlines.
+
+    This is a proper cartoon look (flat color regions, dark outlines), not a
+    posterize filter: edge-preserving smoothing kills source noise/speckle,
+    every pixel snaps to the clip's fixed palette, and outlines come from a
+    cleaned edge map so faces and subjects stay readable.
+    """
     import cv2
     import numpy as np
 
     h, w = frame_bgr.shape[:2]
+
+    # 1. Edge-preserving smoothing (keeps subject edges, removes video noise)
     work = frame_bgr
+    if hasattr(cv2, "edgePreservingFilter"):
+        for _ in range(2):
+            work = cv2.edgePreservingFilter(work, flags=1, sigma_s=60, sigma_r=0.45)
+    else:
+        for _ in range(cfg["bilateral_passes"]):
+            work = cv2.bilateralFilter(work, d=cfg["bilateral_d"],
+                                       sigmaColor=cfg["bilateral_sigma"],
+                                       sigmaSpace=cfg["bilateral_sigma"])
+    work = cv2.medianBlur(work, 5)
 
-    # 1. Edge-preserving smoothing (multiple light bilateral passes look like cel paint)
-    for _ in range(cfg["bilateral_passes"]):
-        work = cv2.bilateralFilter(
-            work,
-            d=cfg["bilateral_d"],
-            sigmaColor=cfg["bilateral_sigma"],
-            sigmaSpace=cfg["bilateral_sigma"],
-        )
+    # 2. Snap to the clip's flat toon palette (nearest color per pixel)
+    if palette is None:
+        palette = compute_toon_palette(frame_bgr, int(cfg.get("palette_colors", 14)))
+    # Nearest palette color via a cached 32^3 color-bin lookup table:
+    # exact per-pixel distance search is far too slow in CI.
+    lut = _palette_lut(palette)
+    bins = (work >> 3).astype(np.int32)
+    idx = (bins[:, :, 0] << 10) | (bins[:, :, 1] << 5) | bins[:, :, 2]
+    painted = lut[idx]
 
-    # 2. Posterize / quantize colors into flat cartoon bands
-    levels = int(cfg["color_levels"])
-    step = max(1.0, 256.0 / levels)
-    quant = (np.floor(work.astype(np.float32) / step) * step + step * 0.5).clip(0, 255).astype(np.uint8)
-
-    # 3. Blend slightly with smoothed image for pleasing gradients on faces (less harsh banding)
-    painted = cv2.addWeighted(quant, 0.72, work, 0.28, 0)
-
-    # 4. Saturation, contrast, and brightness pop in HSV / linear space
+    # 3. Saturation / contrast pop so the toon colors read on a phone screen
     hsv = cv2.cvtColor(painted, cv2.COLOR_BGR2HSV).astype(np.float32)
     hsv[:, :, 1] = np.clip(hsv[:, :, 1] * cfg["saturation"], 0, 255)
     hsv[:, :, 2] = np.clip(hsv[:, :, 2] * cfg["contrast"] + cfg["brightness"], 0, 255)
-    if cfg.get("warm_tint"):
-        # Gentle golden-hour warmth
-        hsv[:, :, 0] = np.where(hsv[:, :, 0] > 10, hsv[:, :, 0] - 2, hsv[:, :, 0])
     colored = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
-    # 5. Ink-line contour extraction
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    gray_blur = cv2.medianBlur(gray, 5)
+    # 4. Clean ink outlines: strong edges only, speckle removed morphologically
+    gray = cv2.medianBlur(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), 7)
     edges = cv2.adaptiveThreshold(
-        gray_blur,
-        255,
-        cv2.ADAPTIVE_THRESH_MEAN_C,
-        cv2.THRESH_BINARY,
-        cfg["edge_block"],
-        cfg["edge_c"],
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY,
+        cfg["edge_block"], cfg["edge_c"],
     )
+    edges = cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     if cfg["edge_thick"] > 1:
-        kernel = np.ones((2, 2), np.uint8)
-        edges = cv2.erode(edges, kernel, iterations=cfg["edge_thick"] - 1)
-    elif cfg["edge_thick"] == 0:
-        # Soft outline blend for 3D look
+        edges = cv2.erode(edges, np.ones((2, 2), np.uint8), iterations=cfg["edge_thick"] - 1)
+    if cfg["edge_thick"] == 0:
         edge_mask = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR).astype(np.float32) / 255.0
-        colored = (colored.astype(np.float32) * (0.78 + 0.22 * edge_mask)).astype(np.uint8)
-        edges = None
-
-    if edges is not None:
-        # Composite crisp dark ink lines (charcoal-navy instead of harsh pure black)
-        ink_color = np.array([28, 22, 26], dtype=np.float32)
+        colored = (colored.astype(np.float32) * (0.80 + 0.20 * edge_mask)).astype(np.uint8)
+    else:
+        ink_color = np.array([30, 25, 30], dtype=np.float32)
         mask = (edges < 128).astype(np.float32)[:, :, None]
-        colored = (colored.astype(np.float32) * (1.0 - 0.85 * mask) + ink_color * (0.85 * mask)).astype(np.uint8)
+        colored = (colored.astype(np.float32) * (1.0 - 0.82 * mask) + ink_color * (0.82 * mask)).astype(np.uint8)
 
-    # 6. Optional subtle paper/comic grain for claymation & comic styles
     grain = float(cfg.get("grain") or 0.0)
     if grain > 0.0:
         noise = rng.normal(0.0, grain, (h, w, 1)).astype(np.float32)
@@ -718,76 +772,61 @@ def compose_vertical_reel_frame(
     jitter_y: int,
     label_text: str,
 ) -> Any:
-    """Compose a vertical 9:16 Instagram Reel frame with blurred stylized backdrop."""
+    """Vertical 9:16 meme-reel layout: hook badge, full-width toon panel, blurred toon backdrop.
+
+    Most source clips are landscape and low-res, so a full-bleed center crop
+    would upscale a tiny slice and pixelate. A full-width panel keeps the
+    whole joke in frame and the subject sharp; the backdrop is the same toon
+    frame blurred and darkened so the reel still fills the screen.
+    """
     import cv2
     import numpy as np
 
     h, w = fg_bgr.shape[:2]
 
-    # Full-bleed blurred stylized backdrop (no ugly black bars)
-    bg_scale = max(out_w / w, out_h / h)
-    bg_w, bg_h = max(out_w, int(round(w * bg_scale))), max(out_h, int(round(h * bg_scale)))
-    bg = cv2.resize(fg_bgr, (bg_w, bg_h), interpolation=cv2.INTER_LINEAR)
-    x0 = (bg_w - out_w) // 2
-    y0 = (bg_h - out_h) // 2
-    canvas = bg[y0:y0 + out_h, x0:x0 + out_w]
-    canvas = cv2.GaussianBlur(canvas, (0, 0), sigmaX=24)
-    canvas = (canvas.astype(np.float32) * 0.50).astype(np.uint8)
+    # Blurred backdrop via a tiny downscale (fast) instead of a huge blur kernel
+    tiny_w, tiny_h = max(2, out_w // 6), max(2, out_h // 6)
+    bg_scale = max(tiny_w / w, tiny_h / h)
+    bg = cv2.resize(fg_bgr, (max(tiny_w, int(round(w * bg_scale))),
+                             max(tiny_h, int(round(h * bg_scale)))), interpolation=cv2.INTER_AREA)
+    x0 = (bg.shape[1] - tiny_w) // 2
+    y0 = (bg.shape[0] - tiny_h) // 2
+    canvas = cv2.resize(bg[y0:y0 + tiny_h, x0:x0 + tiny_w], (out_w, out_h),
+                        interpolation=cv2.INTER_LINEAR)
+    canvas = (canvas.astype(np.float32) * 0.45).astype(np.uint8)
 
-    # Crisp centered animated foreground with subtle reaction zoom on audio peaks
-    fit_scale = min(out_w / w, (out_h * 0.72) / h) * zoom
-    fg_w = max(2, int(round(w * fit_scale)))
-    fg_h = max(2, int(round(h * fit_scale)))
-    fg_resized = cv2.resize(fg_bgr, (fg_w, fg_h), interpolation=cv2.INTER_CUBIC)
-
-    # Subtle drop shadow frame border around the foreground panel
-    cx = (out_w - fg_w) // 2 + jitter_x
-    cy = (out_h - fg_h) // 2 + jitter_y
-
-    # Clip cleanly if zoom exceeds canvas width/height
-    src_x0 = max(0, -cx)
-    src_y0 = max(0, -cy)
-    dst_x0 = max(0, cx)
-    dst_y0 = max(0, cy)
-    copy_w = min(fg_w - src_x0, out_w - dst_x0)
-    copy_h = min(fg_h - src_y0, out_h - dst_y0)
-
+    # Full-width toon panel with a slight punch-in zoom on audio peaks
+    panel_w = int(round(out_w * zoom))
+    panel_h = int(round(panel_w * h / w))
+    if panel_h > int(out_h * 0.78):
+        panel_h = int(out_h * 0.78)
+        panel_w = int(round(panel_h * w / h))
+    panel = cv2.resize(fg_bgr, (panel_w, panel_h), interpolation=cv2.INTER_CUBIC)
+    cx = (out_w - panel_w) // 2 + jitter_x
+    cy = int(out_h * 0.30) + jitter_y
+    src_x0, src_y0 = max(0, -cx), max(0, -cy)
+    dst_x0, dst_y0 = max(0, cx), max(0, cy)
+    copy_w = min(panel_w - src_x0, out_w - dst_x0)
+    copy_h = min(panel_h - src_y0, out_h - dst_y0)
     if copy_w > 0 and copy_h > 0:
-        canvas[dst_y0:dst_y0 + copy_h, dst_x0:dst_x0 + copy_w] = fg_resized[
+        canvas[dst_y0:dst_y0 + copy_h, dst_x0:dst_x0 + copy_w] = panel[
             src_y0:src_y0 + copy_h, src_x0:src_x0 + copy_w
         ]
-        # Crisp white comic-style thin border when panel fits inside canvas
-        if fg_w <= out_w and fg_h <= out_h:
-            cv2.rectangle(
-                canvas,
-                (dst_x0, dst_y0),
-                (dst_x0 + copy_w - 1, dst_y0 + copy_h - 1),
-                (245, 245, 245),
-                thickness=3,
-            )
+        cv2.rectangle(canvas, (dst_x0, dst_y0), (dst_x0 + copy_w - 1, dst_y0 + copy_h - 1),
+                      (245, 245, 245), thickness=3)
 
-    # Small clean stylized corner badge at top safe zone for Instagram Reels
-    badge_y = int(out_h * 0.085)
+    # Hook badge, top safe zone (below Instagram's header overlay)
+    badge_y = int(out_h * 0.10)
     font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = max(0.55, out_w / 950.0)
-    thickness = max(2, int(round(out_w / 360.0)))
+    font_scale = max(0.6, out_w / 900.0)
+    thickness = max(2, int(round(out_w / 330.0)))
     (tw, th), _ = cv2.getTextSize(label_text, font, font_scale, thickness)
     bx = (out_w - tw) // 2
-    pad_x, pad_y = 18, 10
-    cv2.rectangle(
-        canvas,
-        (bx - pad_x, badge_y - th - pad_y),
-        (bx + tw + pad_x, badge_y + pad_y),
-        (18, 18, 22),
-        thickness=-1,
-    )
-    cv2.rectangle(
-        canvas,
-        (bx - pad_x, badge_y - th - pad_y),
-        (bx + tw + pad_x, badge_y + pad_y),
-        (255, 214, 70),
-        thickness=2,
-    )
+    pad_x, pad_y = 20, 12
+    cv2.rectangle(canvas, (bx - pad_x, badge_y - th - pad_y), (bx + tw + pad_x, badge_y + pad_y),
+                  (18, 18, 22), thickness=-1)
+    cv2.rectangle(canvas, (bx - pad_x, badge_y - th - pad_y), (bx + tw + pad_x, badge_y + pad_y),
+                  (255, 214, 70), thickness=2)
     cv2.putText(canvas, label_text, (bx, badge_y), font, font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
     return canvas
@@ -844,6 +883,16 @@ def animate_video_in_code(
     )
 
     label_text = caption_text.strip() or f"{STYLE_PRESETS[style]['label'].upper()} EDITION"
+    # Fixed flat-color palette sampled across the clip (no per-frame flicker,
+    # no washed-out palette from an unrepresentative first frame)
+    palette_frames = []
+    for frac in (0.15, 0.4, 0.65, 0.9):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(total_src_frames * frac))
+        ok_f, sample = cap.read()
+        if ok_f:
+            palette_frames.append(sample)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+    palette = compute_toon_palette(palette_frames, int(cfg.get("palette_colors", 14))) if palette_frames else None
     frame_step = max(1.0, src_fps / float(target_fps))
     next_emit = 0.0
     src_idx = 0
@@ -856,16 +905,18 @@ def animate_video_in_code(
             if not ok:
                 break
             if src_idx + 1e-6 >= next_emit:
-                # Resize source down slightly before bilateral passes for crisp, fast cel-shading
+                # Stylize at a consistent 720px width: upscaling low-res sources
+                # first keeps ink outlines thin instead of chunky blocks
                 fh, fw = frame.shape[:2]
-                max_work = 560
-                if max(fw, fh) > max_work:
-                    s = max_work / float(max(fw, fh))
-                    frame_small = cv2.resize(frame, (int(round(fw * s)), int(round(fh * s))), interpolation=cv2.INTER_AREA)
+                work_w = 600
+                if fw != work_w:
+                    interp = cv2.INTER_CUBIC if fw < work_w else cv2.INTER_AREA
+                    frame_small = cv2.resize(frame, (work_w, max(2, int(round(fh * work_w / fw)))),
+                                             interpolation=interp)
                 else:
                     frame_small = frame
 
-                styled = stylize_frame(frame_small, cfg, rng)
+                styled = stylize_frame(frame_small, cfg, rng, palette=palette)
                 energy = audio_env[min(src_idx, len(audio_env) - 1)] if audio_env else 0.0
                 # Punch in slightly on energetic voice/punchline moments
                 zoom = 1.0 + max(0.0, energy - 0.55) * 0.22

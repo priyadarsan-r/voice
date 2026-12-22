@@ -1,10 +1,165 @@
 {
   "clips": [
     {
+      "id": "keyboard_cat",
+      "kind": "meme",
+      "badge": "PLAY HIM OFF, KEYBOARD CAT",
+      "expected_duration": 55,
+      "hook": "The original exit music of the internet.",
+      "sources": [
+        {
+          "label": "Keyboard Cat (Internet Archive mirror)",
+          "url": "https://archive.org/details/youtube-J---aiyznGQ"
+        },
+        {
+          "label": "Keyboard Cat! - THE ORIGINAL!",
+          "url": "https://www.youtube.com/watch?v=J---aiyznGQ"
+        }
+      ],
+      "style": "comic",
+      "target_duration": 30,
+      "title": "Keyboard Cat",
+      "year": 2007
+    },
+    {
+      "id": "harlem_shake",
+      "kind": "meme",
+      "badge": "THEN DO THE HARLEM SHAKE",
+      "expected_duration": 31,
+      "hook": "15 seconds of calm. Then chaos.",
+      "sources": [
+        {
+          "label": "The Harlem Shake v1 (TSCS original)",
+          "url": "https://www.youtube.com/watch?v=384IUU43bfQ"
+        },
+        {
+          "label": "DO THE HARLEM SHAKE (ORIGINAL)",
+          "url": "https://www.youtube.com/watch?v=8vJiSSAMNWw"
+        }
+      ],
+      "style": "comic",
+      "title": "The Harlem Shake (TSCS original)",
+      "year": 2013
+    },
+    {
+      "id": "left_shark",
+      "kind": "meme",
+      "badge": "LEFT SHARK FOREVER",
+      "expected_duration": 13,
+      "hook": "He forgot the choreography and became the star.",
+      "sources": [
+        {
+          "label": "Left Shark Original HD",
+          "url": "https://www.youtube.com/watch?v=gN5iWRsykcI"
+        }
+      ],
+      "style": "comic",
+      "title": "Left Shark",
+      "year": 2015
+    },
+    {
+      "id": "damn_daniel",
+      "kind": "meme",
+      "badge": "DAMN, DANIEL",
+      "expected_duration": 34,
+      "hook": "Back at it again with the white Vans.",
+      "sources": [
+        {
+          "label": "DAMN DANIEL FULL VIDEO",
+          "url": "https://www.youtube.com/watch?v=X3oDvz4YauE"
+        }
+      ],
+      "style": "anime",
+      "title": "Damn Daniel",
+      "year": 2016
+    },
+    {
+      "id": "why_you_always_lying",
+      "kind": "meme",
+      "badge": "WHY YOU ALWAYS LYING?",
+      "expected_duration": 20,
+      "hook": "The lie detector has entered the chat.",
+      "sources": [
+        {
+          "label": "Why You Always Lying (Short Version)",
+          "url": "https://www.youtube.com/watch?v=aIWai4acAhw"
+        }
+      ],
+      "style": "comic",
+      "title": "Why You Always Lying",
+      "year": 2015
+    },
+    {
+      "id": "fenton_richmond_park",
+      "kind": "meme",
+      "badge": "FENTON! FENTON!",
+      "expected_duration": 46,
+      "hook": "One dog. Forty deer. Zero recall.",
+      "sources": [
+        {
+          "label": "Fenton (Internet Archive mirror)",
+          "url": "https://archive.org/details/youtube-3GRSbr0EYYU"
+        },
+        {
+          "label": "JESUS CHRIST IN RICHMOND PARK: ORIGINAL UPLOAD",
+          "url": "https://www.youtube.com/watch?v=3GRSbr0EYYU"
+        }
+      ],
+      "style": "anime",
+      "title": "Fenton! Jesus Christ in Richmond Park",
+      "year": 2011
+    },
+    {
+      "id": "kazoo_kid",
+      "kind": "meme",
+      "badge": "WAIT A MINUTE, WHO ARE YOU?",
+      "expected_duration": 29,
+      "hook": "The most confident kazoo solo ever filmed.",
+      "sources": [
+        {
+          "label": "kazoo kid",
+          "url": "https://www.youtube.com/watch?v=ChpmKkWBb4w"
+        },
+        {
+          "label": "Wait A Minute, Who Are You Meme",
+          "url": "https://www.youtube.com/watch?v=cw9FIeHbdB8"
+        },
+        {
+          "find_phrase": "wait a minute",
+          "label": "You On Kazoo (Internet Archive mirror)",
+          "url": "https://archive.org/details/youtube-B1tL6rFsyAQ"
+        }
+      ],
+      "style": "anime",
+      "title": "Kazoo Kid - Wait a Minute, Who Are You?",
+      "year": 1989
+    },
+    {
+      "id": "me_at_the_zoo",
+      "kind": "meme",
+      "badge": "THE FIRST YOUTUBE VIDEO",
+      "expected_duration": 19,
+      "hook": "Where it all started: really, really long trunks.",
+      "sources": [
+        {
+          "label": "Me at the zoo (Internet Archive mirror)",
+          "url": "https://archive.org/details/youtube-jNQXAC9IVRw"
+        },
+        {
+          "label": "Me at the zoo",
+          "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        }
+      ],
+      "style": "anime",
+      "title": "Me at the zoo",
+      "year": 2005
+    },
+    {
+      "id": "sneezing_baby_panda",
+      "kind": "meme",
       "badge": "WAIT FOR THE SNEEZE",
       "expected_duration": 18,
       "hook": "The tiniest sneeze. The biggest jump.",
-      "id": "sneezing_baby_panda",
       "sources": [
         {
           "label": "Sneezing Baby Panda (Internet Archive mirror)",
@@ -28,126 +183,11 @@
       "year": 2006
     },
     {
-      "badge": "OH! SURPRISED KITTY",
-      "expected_duration": 17,
-      "hook": "17 seconds of pure jazz hands.",
-      "id": "surprised_kitty",
-      "sources": [
-        {
-          "label": "Surprised Kitty (Original)",
-          "url": "https://www.youtube.com/watch?v=0Bmhjf0rKe8"
-        }
-      ],
-      "style": "anime",
-      "title": "Surprised Kitty",
-      "year": 2009
-    },
-    {
-      "badge": "PLAY HIM OFF, KEYBOARD CAT",
-      "expected_duration": 55,
-      "hook": "The original exit music of the internet.",
-      "id": "keyboard_cat",
-      "sources": [
-        {
-          "label": "Keyboard Cat (Internet Archive mirror)",
-          "url": "https://archive.org/details/youtube-J---aiyznGQ"
-        },
-        {
-          "label": "Keyboard Cat! - THE ORIGINAL!",
-          "url": "https://www.youtube.com/watch?v=J---aiyznGQ"
-        }
-      ],
-      "style": "comic",
-      "target_duration": 30,
-      "title": "Keyboard Cat",
-      "year": 2007
-    },
-    {
-      "badge": "FENTON! FENTON!",
-      "expected_duration": 46,
-      "hook": "One dog. Forty deer. Zero recall.",
-      "id": "fenton_richmond_park",
-      "sources": [
-        {
-          "label": "Fenton (Internet Archive mirror)",
-          "url": "https://archive.org/details/youtube-3GRSbr0EYYU"
-        },
-        {
-          "label": "JESUS CHRIST IN RICHMOND PARK: ORIGINAL UPLOAD",
-          "url": "https://www.youtube.com/watch?v=3GRSbr0EYYU"
-        }
-      ],
-      "style": "anime",
-      "title": "Fenton! Jesus Christ in Richmond Park",
-      "year": 2011
-    },
-    {
-      "badge": "WAIT A MINUTE, WHO ARE YOU?",
-      "expected_duration": 29,
-      "hook": "The most confident kazoo solo ever filmed.",
-      "id": "kazoo_kid",
-      "sources": [
-        {
-          "label": "kazoo kid",
-          "url": "https://www.youtube.com/watch?v=ChpmKkWBb4w"
-        },
-        {
-          "label": "Wait A Minute, Who Are You Meme",
-          "url": "https://www.youtube.com/watch?v=cw9FIeHbdB8"
-        },
-        {
-          "find_phrase": "wait a minute",
-          "label": "You On Kazoo (Internet Archive mirror)",
-          "url": "https://archive.org/details/youtube-B1tL6rFsyAQ"
-        }
-      ],
-      "style": "anime",
-      "title": "Kazoo Kid - Wait a Minute, Who Are You?",
-      "year": 1989
-    },
-    {
-      "badge": "THEN DO THE HARLEM SHAKE",
-      "expected_duration": 31,
-      "hook": "15 seconds of calm. Then chaos.",
-      "id": "harlem_shake",
-      "sources": [
-        {
-          "label": "The Harlem Shake v1 (TSCS original)",
-          "url": "https://www.youtube.com/watch?v=384IUU43bfQ"
-        },
-        {
-          "label": "DO THE HARLEM SHAKE (ORIGINAL)",
-          "url": "https://www.youtube.com/watch?v=8vJiSSAMNWw"
-        }
-      ],
-      "style": "comic",
-      "title": "The Harlem Shake (TSCS original)",
-      "year": 2013
-    },
-    {
-      "badge": "THE FIRST YOUTUBE VIDEO",
-      "expected_duration": 19,
-      "hook": "Where it all started: really, really long trunks.",
-      "id": "me_at_the_zoo",
-      "sources": [
-        {
-          "label": "Me at the zoo (Internet Archive mirror)",
-          "url": "https://archive.org/details/youtube-jNQXAC9IVRw"
-        },
-        {
-          "label": "Me at the zoo",
-          "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"
-        }
-      ],
-      "style": "anime",
-      "title": "Me at the zoo",
-      "year": 2005
-    },
-    {
+      "id": "baby_elephant_chasing_birds",
+      "kind": "action",
       "badge": "HE JUST WANTS TO PLAY",
       "expected_duration": 24,
       "hook": "The birds did not sign up for this.",
-      "id": "baby_elephant_chasing_birds",
       "sources": [
         {
           "label": "Baby elephant chasing birds",
@@ -159,10 +199,11 @@
       "year": 2014
     },
     {
+      "id": "cat_vs_printer",
+      "kind": "action",
       "badge": "CAT VS PRINTER",
       "expected_duration": 47,
       "hook": "The printer started it.",
-      "id": "cat_vs_printer",
       "sources": [
         {
           "label": "Cat vs Printer - The Translation",
@@ -175,10 +216,11 @@
       "year": 2010
     },
     {
+      "id": "husky_temper_tantrum",
+      "kind": "expression",
       "badge": "HUSKY SAYS NO",
       "expected_duration": 59,
       "hook": "The most dramatic no in dog history.",
-      "id": "husky_temper_tantrum",
       "sources": [
         {
           "label": "Husky temper tantrum (Internet Archive mirror)",
@@ -195,10 +237,27 @@
       "year": 2013
     },
     {
+      "id": "surprised_kitty",
+      "kind": "expression",
+      "badge": "OH! SURPRISED KITTY",
+      "expected_duration": 17,
+      "hook": "17 seconds of pure jazz hands.",
+      "sources": [
+        {
+          "label": "Surprised Kitty (Original)",
+          "url": "https://www.youtube.com/watch?v=0Bmhjf0rKe8"
+        }
+      ],
+      "style": "anime",
+      "title": "Surprised Kitty",
+      "year": 2009
+    },
+    {
+      "id": "marmot_screaming",
+      "kind": "expression",
       "badge": "AAAAAAAH!",
       "expected_duration": 16,
       "hook": "When Monday hits.",
-      "id": "marmot_screaming",
       "sources": [
         {
           "label": "Marmot Screaming (aaaaaAAAAAH!)",
@@ -208,53 +267,9 @@
       "style": "comic",
       "title": "Marmot Screaming",
       "year": 2011
-    },
-    {
-      "badge": "LEFT SHARK FOREVER",
-      "expected_duration": 13,
-      "hook": "He forgot the choreography and became the star.",
-      "id": "left_shark",
-      "sources": [
-        {
-          "label": "Left Shark Original HD",
-          "url": "https://www.youtube.com/watch?v=gN5iWRsykcI"
-        }
-      ],
-      "style": "comic",
-      "title": "Left Shark",
-      "year": 2015
-    },
-    {
-      "badge": "DAMN, DANIEL",
-      "expected_duration": 34,
-      "hook": "Back at it again with the white Vans.",
-      "id": "damn_daniel",
-      "sources": [
-        {
-          "label": "DAMN DANIEL FULL VIDEO",
-          "url": "https://www.youtube.com/watch?v=X3oDvz4YauE"
-        }
-      ],
-      "style": "anime",
-      "title": "Damn Daniel",
-      "year": 2016
-    },
-    {
-      "badge": "WHY YOU ALWAYS LYING?",
-      "expected_duration": 20,
-      "hook": "The lie detector has entered the chat.",
-      "id": "why_you_always_lying",
-      "sources": [
-        {
-          "label": "Why You Always Lying (Short Version)",
-          "url": "https://www.youtube.com/watch?v=aIWai4acAhw"
-        }
-      ],
-      "style": "comic",
-      "title": "Why You Always Lying",
-      "year": 2015
     }
   ],
   "rule": "Every original clip in this catalog is 10-60 seconds long (verified against the source metadata when added). The pipeline re-checks the downloaded original and refuses to render anything outside 10-60s in catalog mode.",
-  "version": 1
+  "version": 1,
+  "comment": "Famous funny/meme videos, 10-60s each. Meme/action clips first (they toon well); expression close-ups last because cartoonizing faces loses the joke. The pipeline refuses any original or output outside 10-60s."
 }
