@@ -25,13 +25,13 @@ on:
         type: string
         default: ""
       engine:
-        description: "auto (Gemini if key set, else OpenCV code animation), code, or gemini"
+        description: "code = free toon engine (default), auto/gemini = paid Gemini Omni if key set"
         required: true
         type: choice
-        default: auto
+        default: code
         options:
-          - auto
           - code
+          - auto
           - gemini
       style:
         description: "Animation style ('auto' = the clip's catalog style)"
@@ -118,7 +118,7 @@ jobs:
       YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
       GH_TOKEN: ${{ github.token }}
       INPUT_CLIP_ID: ${{ inputs.clip_id || '' }}
-      INPUT_ENGINE: ${{ inputs.engine || 'auto' }}
+      INPUT_ENGINE: ${{ inputs.engine || 'code' }}
       INPUT_STYLE: ${{ inputs.style || 'auto' }}
       INPUT_DURATION: ${{ inputs.duration || '0' }}
       INPUT_RESOLUTION: ${{ inputs.resolution || '720p' }}
@@ -305,7 +305,7 @@ jobs:
           echo "Release: $TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit rotation state (next run picks a new clip)
-        if: env.INPUT_DRY_RUN != 'true' && env.MODE == 'auto-next'
+        if: always() && env.INPUT_DRY_RUN != 'true' && env.MODE == 'auto-next'
         run: |
           if git diff --quiet -- data/state.json; then
             echo "State unchanged; nothing to commit."
