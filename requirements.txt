@@ -1,4 +1,5 @@
 google-genai>=2.30.1
-yt-dlp>=2025.1.1
+yt-dlp>=2026.11.23
 opencv-python-headless>=4.10.0
 numpy>=1.26.0
+bgutil-ytdlp-pot-provider>=1.2.2

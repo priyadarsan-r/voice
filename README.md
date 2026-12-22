@@ -47,6 +47,22 @@ kept inside the same 10–60s range.
 > **Settings → Secrets and variables → Actions**. Without it, everything runs
 > free on the code engine.
 
+### YouTube bot checks on Actions runners
+
+YouTube often answers datacenter IPs (including GitHub Actions) with
+"Sign in to confirm you're not a bot". The pipeline fights this in layers:
+archive.org mirrors are listed first for clips that have one (no bot check),
+yt-dlp retries with several player clients, and the workflow starts a
+bgutil PO-token provider sidecar. If a clip still cannot be downloaded, the
+run moves to the next catalog clip and records the failure in
+`data/state.json` instead of producing nothing.
+
+For the remaining YouTube-only clips, the reliable extra layer is a cookies
+file: export `cookies.txt` from a browser signed in to a **throwaway** Google
+account (never your main account — it can get flagged), base64-encode it
+(`base64 -w 0 cookies.txt`) and store it as the `YOUTUBE_COOKIES` Actions
+secret. Cookies expire and need refreshing occasionally.
+
 ## Running manually
 
 - **Actions → Animate Funny Video Reel → Run workflow**

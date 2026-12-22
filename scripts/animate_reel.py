@@ -342,29 +342,56 @@ def download_from_archive_org(item_url: str, dest_dir: Path) -> Path:
 def download_via_ytdlp(url: str, dest_dir: Path) -> Path:
     yt_dlp = require_binary("yt-dlp")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    # Remove any prior partial downloads
-    for old in dest_dir.glob("source_raw.*"):
-        old.unlink(missing_ok=True)
 
-    out_template = str(dest_dir / "source_raw.%(ext)s")
-    cmd = [
-        yt_dlp,
-        "--no-playlist",
-        "--no-warnings",
-        "--merge-output-format", "mp4",
-        "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
-        "-o", out_template,
-        url,
+    # YouTube frequently bot-checks datacenter IPs (GitHub Actions runners):
+    # "Sign in to confirm you're not a bot". No single flag reliably clears it,
+    # so try several player clients in turn, use a cookies file when the
+    # workflow provides one (YOUTUBE_COOKIES_FILE secret), and let the
+    # bgutil PO-token provider plugin help when it is installed/running.
+    # Catalog entries also list archive.org mirrors first where one exists,
+    # which avoids YouTube entirely for those clips.
+    cookies_file = os.environ.get("YOUTUBE_COOKIES_FILE", "").strip()
+    attempts: list[list[str]] = [
+        [],
+        ["--extractor-args", "youtube:player_client=tv,ios"],
+        ["--extractor-args", "youtube:player_client=android_vr,web"],
+        ["--extractor-args", "youtube:player_client=mweb"],
     ]
-    print(f"Trying yt-dlp: {strip_query_params(url)}")
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-    if proc.returncode != 0:
-        raise RuntimeError(f"yt-dlp failed: {sanitize_error(proc.stderr or proc.stdout)}")
-    candidates = sorted(dest_dir.glob("source_raw.*"), key=lambda p: p.stat().st_mtime, reverse=True)
-    candidates = [c for c in candidates if not c.name.endswith(".part")]
-    if not candidates:
-        raise RuntimeError("yt-dlp finished without writing a video file.")
-    return candidates[0]
+    errors: list[str] = []
+    for attempt_no, extra_args in enumerate(attempts, start=1):
+        for old in dest_dir.glob("source_raw.*"):
+            old.unlink(missing_ok=True)
+        out_template = str(dest_dir / "source_raw.%(ext)s")
+        cmd = [
+            yt_dlp,
+            "--no-playlist",
+            "--no-warnings",
+            "--sleep-requests", "1",
+            "--retries", "3",
+            "--merge-output-format", "mp4",
+            "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
+            "-o", out_template,
+        ]
+        if cookies_file and Path(cookies_file).is_file():
+            cmd.extend(["--cookies", cookies_file])
+        cmd.extend(extra_args)
+        cmd.append(url)
+        print(f"Trying yt-dlp (attempt {attempt_no}/{len(attempts)}): {strip_query_params(url)}")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        except subprocess.TimeoutExpired:
+            errors.append(f"attempt {attempt_no}: timed out")
+            continue
+        if proc.returncode == 0:
+            candidates = sorted(dest_dir.glob("source_raw.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+            candidates = [c for c in candidates if not c.name.endswith(".part")]
+            if candidates:
+                return candidates[0]
+            errors.append(f"attempt {attempt_no}: finished without writing a video file")
+        else:
+            errors.append(f"attempt {attempt_no}: {sanitize_error(proc.stderr or proc.stdout)}")
+            print(f"  yt-dlp attempt {attempt_no} failed: {errors[-1][:200]}", file=sys.stderr)
+    raise RuntimeError("yt-dlp failed: " + " | ".join(errors))
 
 
 def fetch_source_video(
@@ -394,10 +421,11 @@ def fetch_source_video(
         url = candidate["url"]
         try:
             if "archive.org/details/" in url:
+                # Direct archive.org download first: no bot checks, unlike YouTube.
                 try:
-                    raw = download_via_ytdlp(url, dest_dir)
-                except Exception:
                     raw = download_from_archive_org(url, dest_dir)
+                except Exception:
+                    raw = download_via_ytdlp(url, dest_dir)
             else:
                 raw = download_via_ytdlp(url, dest_dir)
             return raw, {
