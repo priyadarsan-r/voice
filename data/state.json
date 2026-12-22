@@ -17,5 +17,24 @@
       "output_duration": 30.0
     }
   ],
-  "failed": []
+  "failed": [
+    {
+      "id": "harlem_shake",
+      "title": "The Harlem Shake (TSCS original)",
+      "error": "All sources failed: The Harlem Shake v1 (TSCS original) -> Failed to download source video from all candidates: The Harlem Shake v1 (TSCS original) -> yt-dlp failed: attempt 1: ERROR: [youtube] 384IUU43bfQ: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/w...",
+      "failed_at": "2026-12-22T03:53:10.963867+00:00"
+    },
+    {
+      "id": "left_shark",
+      "title": "Left Shark",
+      "error": "All sources failed: Left Shark Original HD -> Failed to download source video from all candidates: Left Shark Original HD -> yt-dlp failed: attempt 1: ERROR: [youtube] gN5iWRsykcI: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-y...",
+      "failed_at": "2026-12-22T03:53:23.950174+00:00"
+    },
+    {
+      "id": "damn_daniel",
+      "title": "Damn Daniel",
+      "error": "All sources failed: DAMN DANIEL FULL VIDEO -> Failed to download source video from all candidates: DAMN DANIEL FULL VIDEO -> yt-dlp failed: attempt 1: ERROR: [youtube] X3oDvz4YauE: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-y...",
+      "failed_at": "2026-12-22T03:53:36.503855+00:00"
+    }
+  ]
 }
