@@ -25,14 +25,25 @@ on:
         type: string
         default: ""
       engine:
-        description: "code = free toon engine (default), auto/gemini = paid Gemini Omni if key set"
+        description: "animegan = AnimeGANv2 free AI toon (default), code = OpenCV toon, gemini = paid Omni"
         required: true
         type: choice
-        default: code
+        default: animegan
         options:
+          - animegan
           - code
           - auto
           - gemini
+      animegan_weights:
+        description: "AnimeGANv2 weights (auto = paprika for meme clips, face paint for expression clips)"
+        required: true
+        type: choice
+        default: auto
+        options:
+          - auto
+          - paprika
+          - face_paint_512_v2
+          - celeba_distill
       style:
         description: "Animation style ('auto' = the clip's catalog style)"
         required: true
@@ -118,7 +129,9 @@ jobs:
       YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
       GH_TOKEN: ${{ github.token }}
       INPUT_CLIP_ID: ${{ inputs.clip_id || '' }}
-      INPUT_ENGINE: ${{ inputs.engine || 'code' }}
+      INPUT_ENGINE: ${{ inputs.engine || 'animegan' }}
+      INPUT_ANIMEGAN_WEIGHTS: ${{ inputs.animegan_weights || 'auto' }}
+      ANIMEGAN_CACHE_DIR: ${{ github.workspace }}/.cache/animegan
       INPUT_STYLE: ${{ inputs.style || 'auto' }}
       INPUT_DURATION: ${{ inputs.duration || '0' }}
       INPUT_RESOLUTION: ${{ inputs.resolution || '720p' }}
@@ -149,9 +162,21 @@ jobs:
           fi
           ffmpeg -version | head -n 1
 
+      - name: Cache AnimeGANv2 weights
+        if: env.INPUT_ENGINE == 'animegan' || env.INPUT_ENGINE == 'auto'
+        uses: actions/cache@v4
+        with:
+          path: .cache/animegan
+          key: animegan2-weights-v1
+
       - name: Install Python dependencies
         run: |
           pip install -r requirements.txt
+          if [ "$INPUT_ENGINE" = "animegan" ] || [ "$INPUT_ENGINE" = "auto" ]; then
+            # CPU-only PyTorch for AnimeGANv2 (bryandlee/animegan2-pytorch)
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+            python3 -c "import torch; print('torch', torch.__version__)"
+          fi
           if [ -n "$INPUT_FIND_PHRASE" ]; then
             pip install "faster-whisper>=1.1.0"
           fi
@@ -188,6 +213,7 @@ jobs:
             --start-time "$INPUT_START_TIME"
             --find-phrase "$INPUT_FIND_PHRASE"
             --caption "$INPUT_CAPTION"
+            --animegan-weights "$INPUT_ANIMEGAN_WEIGHTS"
             --output-dir output
           )
           if [ "$INPUT_KEEP_AUDIO" = "true" ]; then
