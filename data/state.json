@@ -31,6 +31,14 @@
       "engine": "animegan2-paprika",
       "output": "output/me_at_the_zoo_anime_animated.mp4",
       "output_duration": 18.93
+    },
+    {
+      "id": "husky_temper_tantrum",
+      "title": "Siberian Husky Temper Tantrum",
+      "completed_at": "2026-12-24T10:55:25.441031+00:00",
+      "engine": "animegan2-face_paint_512_v2",
+      "output": "output/husky_temper_tantrum_anime_animated.mp4",
+      "output_duration": 40.0
     }
   ],
   "failed": [
@@ -63,6 +71,18 @@
       "title": "Kazoo Kid - Wait a Minute, Who Are You?",
       "error": "All sources failed: kazoo kid -> Failed to download source video from all candidates: kazoo kid -> yt-dlp failed: attempt 1: ERROR: [youtube] ChpmKkWBb4w: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies for tips on...",
       "failed_at": "2026-12-23T10:42:06.687955+00:00"
+    },
+    {
+      "id": "baby_elephant_chasing_birds",
+      "title": "Baby Elephant Chasing Birds",
+      "error": "All sources failed: Baby elephant chasing birds -> Failed to download source video from all candidates: Baby elephant chasing birds -> yt-dlp failed: attempt 1: ERROR: [youtube] fyCnzimVZtE: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Extractors#e...",
+      "failed_at": "2026-12-24T10:50:17.878323+00:00"
+    },
+    {
+      "id": "cat_vs_printer",
+      "title": "Cat vs Printer",
+      "error": "All sources failed: Cat vs Printer - The Translation -> Failed to download source video from all candidates: Cat vs Printer - The Translation -> yt-dlp failed: attempt 1: ERROR: [youtube] CSK1D3bZhRs: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Ex...",
+      "failed_at": "2026-12-24T10:50:29.945535+00:00"
     }
   ]
 }
