@@ -83,6 +83,18 @@
       "title": "Cat vs Printer",
       "error": "All sources failed: Cat vs Printer - The Translation -> Failed to download source video from all candidates: Cat vs Printer - The Translation -> yt-dlp failed: attempt 1: ERROR: [youtube] CSK1D3bZhRs: Sign in to confirm you\u2019re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github.com/yt-dlp/yt-dlp/wiki/Ex...",
       "failed_at": "2026-12-24T10:50:29.945535+00:00"
+    },
+    {
+      "id": "surprised_kitty",
+      "title": "Surprised Kitty",
+      "error": "All sources failed: Surprised Kitty (Original) -> Failed to download source video from all candidates: Surprised Kitty (Original) -> yt-dlp failed: attempt 1: ERROR: [youtube] 0Bmhjf0rKe8: This video is not available | attempt 2: ERROR: [youtube] 0Bmhjf0rKe8: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https://github....",
+      "failed_at": "2026-12-25T10:59:01.634977+00:00"
+    },
+    {
+      "id": "marmot_screaming",
+      "title": "Marmot Screaming",
+      "error": "All sources failed: Marmot Screaming (aaaaaAAAAAH!) -> Failed to download source video from all candidates: Marmot Screaming (aaaaaAAAAAH!) -> yt-dlp failed: attempt 1: ERROR: [youtube] Ud04jZWJCMA: This video is not available | attempt 2: ERROR: [youtube] Ud04jZWJCMA: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp for how to manually pass cookies. Also see https...",
+      "failed_at": "2026-12-25T10:59:19.557565+00:00"
     }
   ]
 }
